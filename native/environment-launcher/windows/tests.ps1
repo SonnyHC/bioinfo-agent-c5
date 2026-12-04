@@ -54,7 +54,7 @@ try {
         $script:Calls.Add([pscustomobject]@{Executable = $Executable; Arguments = $Arguments})
         if ($script:FailConda) { throw 'Mock Conda failure' }
         if ($Arguments[0] -ceq 'run') {
-            $script:ObservedR = Get-Content -LiteralPath $Arguments[-1] -Raw
+            $script:ObservedR = Get-Content -LiteralPath $Arguments[-1] -Raw -Encoding UTF8
             $script:ObservedLibrary = $env:R_LIBS_USER
         }
     }

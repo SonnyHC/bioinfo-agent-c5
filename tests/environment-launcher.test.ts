@@ -128,12 +128,13 @@ test('downloaded launchers contain the current platform catalogs and installer s
     assert(archive[member]?.byteLength, `Missing packaged file: ${member}`);
     return new TextDecoder().decode(archive[member]).replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
   };
+  const sourceText = (url: URL) => readFileSync(url, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
   const windowsPrefix = 'BioInfoBuddy-Launcher-Windows/';
   assert.deepEqual(JSON.parse(decoded(archives.windows, windowsPrefix + 'catalog.json')),
     actions.filter(item => item.platform === 'windows'));
   const windowsSources = new URL('../native/environment-launcher/windows/', import.meta.url);
   for (const name of readdirSync(windowsSources).filter(name => /\.(?:ps1|cmd)$/.test(name) && name !== 'tests.ps1')) {
-    const source = readFileSync(new URL(name, windowsSources), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+    const source = sourceText(new URL(name, windowsSources));
     assert.equal(decoded(archives.windows, windowsPrefix + name), source, `Rebuild Windows launcher after editing ${name}`);
   }
 
@@ -142,7 +143,7 @@ test('downloaded launchers contain the current platform catalogs and installer s
   assert.deepEqual(spatial.channels, ['conda-forge', 'bioconda']);
   assert.equal(spatial.lockFile, 'spatial-osx-arm64.explicit.txt');
   const lock = decoded(archives.macos, macResources + 'locks/' + spatial.lockFile);
-  assert.equal(lock, readFileSync(new URL('../native/environment-launcher/locks/' + spatial.lockFile, import.meta.url), 'utf8'));
+  assert.equal(lock, sourceText(new URL('../native/environment-launcher/locks/' + spatial.lockFile, import.meta.url)));
   const records = lock.split(/\r?\n/).filter(line => line && !line.startsWith('#'));
   assert.equal(records.shift(), '@EXPLICIT');
   for (const record of records) {
@@ -153,7 +154,7 @@ test('downloaded launchers contain the current platform catalogs and installer s
   assert.equal(updateSpecs.length, records.length);
   assert(updateSpecs.some(line => line.startsWith('bioconda::scanorama=')));
   assert.equal(decoded(archives.macos, macResources + 'install.sh'),
-    readFileSync(new URL('../native/environment-launcher/macos/install.sh', import.meta.url), 'utf8'),
+    sourceText(new URL('../native/environment-launcher/macos/install.sh', import.meta.url)),
     'Rebuild macOS launcher after editing install.sh');
   const bundledActions = Object.keys(archives.macos).filter(member => member.startsWith(macResources + 'actions/') && member.endsWith('.command'));
   assert.deepEqual(bundledActions.sort(), actions.filter(item => item.platform === 'macos')

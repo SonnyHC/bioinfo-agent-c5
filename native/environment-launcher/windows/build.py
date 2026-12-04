@@ -12,7 +12,7 @@ FILES = ['install.cmd', 'install.ps1', 'receive.ps1', 'run.ps1', 'core.ps1', 'un
 
 
 def main():
-    entries = [item for item in json.loads(CATALOG.read_text()) if item['platform'] == 'windows']
+    entries = [item for item in json.loads(CATALOG.read_text(encoding='utf-8')) if item['platform'] == 'windows']
     expected = {'single-cell-windows', 'spatial-windows', 'case-single-cell-windows', 'case-spatial-windows'}
     if {item['id'] for item in entries} != expected or len(entries) != len(expected):
         raise ValueError('Windows catalog IDs do not match the protocol allowlist')
