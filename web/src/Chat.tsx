@@ -119,7 +119,7 @@ export default function Chat() {
       setInput(`请先检查表格「${selected.name}」（数据 ID：${selected.id}），说明字段含义、数据质量和适合的分析方法。`);
       requestedDataset.current = id; preparedRequest.current = true;
       setView('chat'); mobileNavigation.current?.close();
-      if (push) window.history.pushState(null, '', `/?view=chat&dataset=${encodeURIComponent(id)}`);
+      if (push) window.history.pushState({chatId: conversation.id}, '', `/?view=chat&dataset=${encodeURIComponent(id)}`);
       await refreshData();
     } catch (reason) {setError(reason instanceof Error ? reason.message : '无法打开此数据。');setView('chat');}
   }
@@ -151,13 +151,18 @@ export default function Chat() {
       // Recover every saved conversation, including older history selections.
       const recovered = saved.map(recover);
       setHistory(recovered);
-      if (recovered[0] && !requestedDataset.current) setConversation(recovered[0]);
+      const restored = recovered.find(item => item.id === window.history.state?.chatId)
+        ?? (!requestedDataset.current ? recovered[0] : undefined);
+      if (restored) setConversation(restored);
     }).catch(reason => setError(String(reason.message))).finally(() => setLoading(false));
     const onFocus = () => { void refreshData().catch(() => {}); };
     window.addEventListener('focus', onFocus);
 
     return () => { window.removeEventListener('focus', onFocus); };
   }, []);
+  useEffect(() => {
+    if (!loading) window.history.replaceState({ ...window.history.state, chatId: conversation.id }, '');
+  }, [loading, conversation.id, routeKey]);
   useEffect(() => {
     const onPop = () => showRoute(window.location.pathname + window.location.search, false);
     window.addEventListener('popstate', onPop);
@@ -184,15 +189,22 @@ export default function Chat() {
       storeSettings(value); activeSettings.current = value; restoreSettings(value); setSettings(false); setError('');
     } catch (reason) {setError(reason instanceof Error ? reason.message : '无法保存设置。');}
   }
-  async function send() {
+  async function send(resume = false) {
     const prompt = input.trim();
-    if (!prompt || started.current || loading) return;
+    if ((!resume && !prompt) || started.current || loading) return;
     if (!apiKey) { openSettings(); return; }
-    started.current = true; setBusy(true); setError(''); setInput('');
+    started.current = true; setBusy(true); setError('');
+    if (!resume) setInput('');
     followLatest.current = true;
     abort.current = new AbortController();
     const signal = abort.current.signal;
-    let current: Conversation = { ...conversation, awaitingReply: true, messages: [...conversation.messages, { role: 'user', content: prompt }], title: conversation.messages.length ? conversation.title : prompt.slice(0, 28) };
+    const notices = {...conversation.replyNotices};
+    if (resume) delete notices[conversation.messages.filter(message => message.role === 'user').length];
+    let current: Conversation = {
+      ...conversation, awaitingReply:true, replyNotices:notices,
+      messages:resume ? conversation.messages : [...conversation.messages, {role:'user', content:prompt}],
+      title:conversation.messages.length ? conversation.title : prompt.slice(0, 28),
+    };
     const stopped: ReplyNotice = { state: 'stopped', text: '已停止，可以继续对话。' };
     const onStop = () => {
       current = finishWithNotice(current, stopped);
@@ -205,16 +217,16 @@ export default function Chat() {
       await persist(current);
       await runAgent({
         messages: current.messages, fileContents: transcript.fileContents, signal,
-        request: async messages => {
+        request: async (messages, instruction) => {
           const workflows = await skillPrompt(current.skillId);
           const names = Object.keys(transcript.fileContents);
           const fileContext = names.length ? `\n本轮开始前已保存在对话里的脚本文件名：${JSON.stringify(names)}` : '';
-          return requestModel(activeSettings.current, [{role:'system',content:`${systemPrompt}\n${workflows}${fileContext}`},...messages], toolDefinitions, signal);
+          return requestModel(activeSettings.current, [{role:'system',content:`${systemPrompt}\n${workflows}${fileContext}`},...messages], toolDefinitions, signal, instruction);
         },
-        execute: (name, args) => executeTool(name, args, signal),
-        changed: async (messages, event) => {
+        execute: (name, args) => executeTool(name, args, signal, conversation.id),
+        changed: async (messages, event, awaiting) => {
           const events = event ? [...current.events.filter(item => item.id !== event.id), { ...event }] : current.events;
-          current = { ...current, messages, events, awaitingReply: Boolean(event) && !signal.aborted };
+          current = { ...current, messages, events, awaitingReply: Boolean(awaiting) && !signal.aborted };
           await persist(current);
         },
       });
@@ -302,11 +314,12 @@ export default function Chat() {
                 })}
               </div>
             </div>}
-            {archived && <ChatFiles files={archived}/>}
+            {archived && <ChatFiles files={archived} runFiles={() => transcript.filesAtTurn(index)} conversationId={conversation.id} datasets={datasets} selectedDatasetId={selectedDataset?.id}/>}
             {(waiting || notice) && <div className={`chat-message assistant chat-reply-status${notice?.state === 'error' ? ' failed' : ''}`} role={notice?.state === 'error' ? 'alert' : 'status'}>
               <Dna className="chat-avatar" size={22} aria-hidden="true"/>
               <span>{waiting && <LoaderCircle className="spinning" size={15} aria-hidden="true"/>}
-                {notice?.text ?? (runningTool ? `正在运行 · ${toolLabels[runningTool.name] || runningTool.name}` : '正在思考…')}
+                {notice?.text ?? (runningTool ? `正在运行 · ${toolLabels[runningTool.name] || runningTool.name}` : message.pending ? '正在继续生成…' : '正在思考…')}
+                {notice && !next && !busy && <button type="button" className="text-link" onClick={() => void send(true)}>继续生成</button>}
               </span>
             </div>}
           </Fragment>;
@@ -317,7 +330,7 @@ export default function Chat() {
         {error && <div className="chat-error" role="alert"><span>{error}</span><button className="icon-button" aria-label="关闭提示" onClick={() => setError('')}><X size={15}/></button></div>}
         {conversation.skillId && <div className="chat-skill-strip"><Package size={14}/><span>本轮技能：{skillCatalog.find(skill => skill.id === conversation.skillId)?.name ?? conversation.skillId}</span><button disabled={busy} onClick={()=>navigate('skills')}>管理技能</button><button disabled={busy} aria-label="取消本轮指定技能" onClick={()=>{const next = {...conversation,skillId:undefined};if(next.messages.length)void persist(next).catch(reason=>setError(String(reason.message)));else setConversation(next);}}>取消指定<X size={12}/></button></div>}
         {!!datasets.length && <div className="chat-data-strip"><Database size={13}/><span>{selectedDataset ? '当前数据：' : `已导入 ${datasets.length} 份数据，最近：`}</span><a href={`/?view=chat&dataset=${(selectedDataset||datasets[0]).id}`} onClick={event=>{event.preventDefault();void selectForChat((selectedDataset||datasets[0]).id);}} title={(selectedDataset||datasets[0]).name}>{(selectedDataset||datasets[0]).name}</a></div>}
-        <ChatFiles key={conversation.id} files={transcript.latest}/>
+        <ChatFiles key={conversation.id} files={transcript.latest} runFiles={() => transcript.filesAtTurn()} conversationId={conversation.id} datasets={datasets} selectedDatasetId={selectedDataset?.id}/>
         <form className="chat-composer" onSubmit={event => { event.preventDefault(); void send(); }}>
           <textarea aria-label="分析要求" placeholder="描述你的数据或分析需求…" value={input} onChange={event => setInput(event.target.value)} maxLength={12000} disabled={loading} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }}/>
           <div className="chat-compose-actions"><div><button type="button" className="icon-button" aria-label="导入数据文件" disabled={busy || loading} onClick={() => file.current?.click()}><Plus size={20}/></button><span aria-live="polite">{uploading ? '正在读取数据' : '可附加 CSV、TSV、XLSX（≤ 2 MB）'}</span></div>{busy && conversation.awaitingReply ? <button type="button" className="chat-send" aria-label="停止生成" onClick={() => abort.current?.abort()}><Square size={15}/></button> : <button type="submit" className="chat-send" aria-label="发送" disabled={busy || loading || !input.trim()}><ArrowUp size={19}/></button>}</div>
@@ -333,7 +346,7 @@ export default function Chat() {
         {initialRoute.request.plan&&<p className="retired-plot-note" role="status">表格绘图模块已移除，此旧方案不再提供确认或生成入口。已有结果仍可从运行记录查看。</p>}
         <Suspense fallback={<p role="status" className="genome-loading">正在载入案例…</p>}><OmicsResources key={routeKey} initialTopic={initialRoute.request.case} onCaseChange={id=>showRoute(`/?view=omics&case=${id}`)} onNavigate={navigate}/></Suspense>
       </section>}
-      {view==='history'&&<RunHistory key={routeKey} initialRunId={initialRoute.request.run}/>}
+      {view==='history'&&<RunHistory key={routeKey} initialRunId={initialRoute.request.run} initialScriptRunId={initialRoute.request.scriptRun} conversationId={conversation.id}/>}
       <V1ExamplePicker open={examplePicker} onClose={()=>setExamplePicker(false)} onImported={dataset=>{void selectForChat(dataset.id);}} onCase={id=>showRoute(`/?view=omics&case=${id}`)}/>
     </main>
     <dialog ref={dialog} className="model-dialog" onCancel={closeSettings}>

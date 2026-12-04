@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronRight, Download, FileCode2, LoaderCircle, X } from 'lucide-react';
 import type { FileRow } from './chat-transcript';
+import ScriptRunner from './ScriptRunner';
 
 function downloadFile(file: FileRow) {
   const url = URL.createObjectURL(new Blob([file.content], { type: 'text/plain;charset=utf-8' }));
@@ -11,7 +12,14 @@ function downloadFile(file: FileRow) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export default function ChatFiles({ files }: { files: FileRow[] }) {
+interface ChatFilesProps {
+  files: FileRow[];
+  runFiles: () => FileRow[];
+  conversationId: string;
+  datasets: { id: string; name: string }[];
+  selectedDatasetId?: string;
+}
+export default function ChatFiles({ files, runFiles, conversationId, datasets, selectedDatasetId }: ChatFilesProps) {
   const [selected, setSelected] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
   const file = files.find(item => item.name === selected);
@@ -40,6 +48,9 @@ export default function ChatFiles({ files }: { files: FileRow[] }) {
         <button type="button" className="icon-button" aria-label="关闭文件预览" autoFocus onClick={() => dialog.current?.close()}><X size={18}/></button>
       </header>
       <pre tabIndex={0} aria-label="文件内容"><code>{file.content}</code></pre>
+      {window.bioInfoBuddyDesktop?.runner && file.state === 'done' && /\.(r|py)$/i.test(file.name) &&
+        <ScriptRunner key={file.name} runner={window.bioInfoBuddyDesktop.runner} conversationId={conversationId}
+          file={file} files={runFiles()} datasets={datasets} selectedDatasetId={selectedDatasetId}/>}
     </dialog>}
   </div>;
 }

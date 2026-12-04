@@ -1,0 +1,18 @@
+.chat-file-dialog:has(.script-runner) { overflow-y: auto; }
+.chat-file-dialog:has(.script-runner) > header { position: sticky; top: 0; z-index: 1; flex-shrink: 0; background: var(--sheet); }
+.chat-file-dialog:has(.script-runner) > pre { flex: 0 0 auto; max-height: 30dvh; }
+.script-runner { border-top: 1px solid var(--rule); padding: 16px 20px; color: var(--ink); font-size: 13px; }
+.script-runner header, .script-history, .script-controls, .script-artifacts { display: flex; align-items: end; gap: 10px; flex-wrap: wrap; }
+.script-runner header { align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.script-runner h3 { font-size: 15px; }
+.script-runner label { display: grid; gap: 4px; flex: 1 1 160px; min-width: 0; color: var(--ink-secondary); }
+.script-runner select { width: 100%; min-height: 34px; border: 1px solid var(--rule-emphasis); border-radius: 6px; padding: 4px 8px; color: var(--ink); background: var(--sheet); }
+.script-runner p, .script-runner h4, .script-history { margin: 8px 0; }
+.script-runner .script-note { font-size: 12px; color: var(--ink-secondary); }
+.script-runner .script-error { color: var(--danger); white-space: pre-wrap; overflow-wrap: anywhere; }
+.script-runner .script-output pre { max-height: 200px; overflow: auto; margin: 6px 0; padding: 10px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--inset); border-radius: 6px; font: 12px/1.6 var(--font-data); }
+.script-runner .script-start { background: var(--accent); color: white; }
+.script-artifacts button { max-width: 100%; overflow-wrap: anywhere; }
+.script-output details { margin-top: 10px; }
+.script-output summary { cursor: pointer; }
+.script-figure { display: block; margin-top: 10px; max-width: 100%; max-height: 35dvh; object-fit: contain; }

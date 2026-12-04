@@ -11,6 +11,8 @@ interface LauncherAction {
   envName: string;
   condaPackages: string[];
   rPackages?: string[];
+  channels?: string[];
+  lockFile?: string;
 }
 
 const actions = JSON.parse(readFileSync(new URL('../native/environment-launcher/catalog.json', import.meta.url), 'utf8')) as LauncherAction[];
@@ -136,6 +138,20 @@ test('downloaded launchers contain the current platform catalogs and installer s
   }
 
   const macResources = 'BioInfoBuddy Launcher.app/Contents/Resources/';
+  const spatial = action('spatial-macos');
+  assert.deepEqual(spatial.channels, ['conda-forge', 'bioconda']);
+  assert.equal(spatial.lockFile, 'spatial-osx-arm64.explicit.txt');
+  const lock = decoded(archives.macos, macResources + 'locks/' + spatial.lockFile);
+  assert.equal(lock, readFileSync(new URL('../native/environment-launcher/locks/' + spatial.lockFile, import.meta.url), 'utf8'));
+  const records = lock.split(/\r?\n/).filter(line => line && !line.startsWith('#'));
+  assert.equal(records.shift(), '@EXPLICIT');
+  for (const record of records) {
+    assert.match(record, /^https:\/\/conda\.anaconda\.org\/(?:conda-forge|bioconda)\/(?:osx-arm64|noarch)\/.+#[a-f0-9]{64}$/);
+  }
+  assert(records.some(line => line.includes('/bioconda/noarch/scanorama-')));
+  const updateSpecs = decoded(archives.macos, macResources + 'locks/' + spatial.lockFile + '.specs').trim().split('\n');
+  assert.equal(updateSpecs.length, records.length);
+  assert(updateSpecs.some(line => line.startsWith('bioconda::scanorama=')));
   assert.equal(decoded(archives.macos, macResources + 'install.sh'),
     readFileSync(new URL('../native/environment-launcher/macos/install.sh', import.meta.url), 'utf8'),
     'Rebuild macOS launcher after editing install.sh');

@@ -163,6 +163,8 @@
     "platform": "macos",
     "title": "空间转录组 Python 环境",
     "envName": "st",
+    "channels": ["conda-forge", "bioconda"],
+    "lockFile": "spatial-osx-arm64.explicit.txt",
     "condaPackages": [
       "python=3.12",
       "scanpy",

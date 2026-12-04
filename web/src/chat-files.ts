@@ -2,6 +2,25 @@ import { diffArrays } from 'diff';
 
 export const writeChatFileTool = 'bio_write_chat_file';
 
+export interface FileDraft { parts: string[] }
+
+// Commit a file only after every numbered chunk, including the final one, arrives.
+export function prepareFileWrite(args: Record<string, unknown>, drafts: Map<string, FileDraft>, files: Map<string, string>) {
+  const {name, content, part, final} = args;
+  if (!isChatFileName(name)) throw new Error('请为脚本提供可下载的文件名，例如 analysis.R。');
+  if (typeof content !== 'string' || content.includes('\0')) throw new Error('请提供脚本的完整文本。');
+  const draft = drafts.get(name);
+  const expected = (draft?.parts.length ?? 0) + 1;
+  if (part === undefined && final === undefined && !draft) {
+    return {file: makeFileEdit(name, content, files.get(name))};
+  }
+  if (part !== expected || typeof final !== 'boolean' || (!final && !content)) {
+    throw new Error(`请为 ${name} 提交第 ${expected} 段，填写 part、final 和本段 content。`);
+  }
+  if (final) return {file: makeFileEdit(name, (draft?.parts.join('') ?? '') + content, files.get(name))};
+  return {chunk: {name, content, part: expected}};
+}
+
 export interface ChatFileEdit {
   name: string;
   content: string;

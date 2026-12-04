@@ -12,7 +12,11 @@ macOS 需要 Apple Silicon、macOS 13 或更高版本；Windows 需要 x86-64。
 
 ## 实现
 
-`catalog.json` 是两平台共享的安装清单。四组环境由 V1.0 的原始配置整理，两个案例依赖来自现有复现包。R 保留 4.4.3，Windows Scanpy 保留 1.12.1；其余依赖按原配置的版本范围解析。
+`catalog.json` 是两平台共享的安装清单。四组环境由 V1.0 的原始配置整理，两个案例依赖来自现有复现包。R 保留 4.4.3，Windows Scanpy 保留 1.12.1。
+
+普通 macOS 空间转录组环境使用 conda-forge 和 Bioconda。新建环境从 `locks/spatial-osx-arm64.explicit.txt` 安装，逐包指定下载地址和 SHA-256。更新已有环境时，启动器使用同一份锁生成的渠道、版本和构建约束，使 Conda 可以检查与已有软件包的兼容性。
+
+升级这套依赖时，在 Apple Silicon 的临时 prefix 中读取 `spatial-macos` 清单的包名和渠道，以 `CONDA_OVERRIDE_OSX=13.0` 和严格渠道优先级先运行 `conda create --dry-run`，再实际创建环境。运行 Scanpy 归一化、Squidpy 空间邻接图并导入 Scanorama 后，用 `conda list --prefix <prefix> --explicit --sha256` 重新导出锁。构建 macOS 启动器后，检查新建环境和修复缺包的已有环境两个入口，再从新版启动器 ZIP 打包桌面客户端。
 
 启动器复用已有 Conda，或从官方地址下载固定版本 Miniconda 并校验 SHA-256。环境使用应用专属 prefix，软件源通过每条命令传入。安装请求串行执行；安装成功后输出激活命令，失败保留终端错误信息。
 

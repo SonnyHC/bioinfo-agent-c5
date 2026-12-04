@@ -17,6 +17,32 @@ CATALOG = SOURCE.parent / 'catalog.json'
 OUTPUT = ROOT / 'web/public/resources/launcher/BioInfoBuddy-Launcher-macOS.zip'
 
 
+def bundle_lock(action, resources):
+    """Keep artifact hashes for fresh installs and solver constraints for existing prefixes."""
+    name = action['lockFile']
+    if not re.fullmatch(r'[a-z0-9-]+\.explicit\.txt', name):
+        raise ValueError('Invalid lock filename')
+    source = SOURCE.parent / 'locks' / name
+    lines = [line for line in source.read_text().splitlines() if line and not line.startswith('#')]
+    if not lines or lines[0] != '@EXPLICIT':
+        raise ValueError('Expected an explicit Conda lock')
+    specs = {}
+    for line in lines[1:]:
+        item = re.fullmatch(r'https://conda\.anaconda\.org/([a-z-]+)/(noarch|osx-arm64)/([\w.+-]+)\.(?:conda|tar\.bz2)#[0-9a-f]{64}', line)
+        if not item or item[1] not in action['channels']:
+            raise ValueError(f'Unexpected lock entry: {line}')
+        package, version, build = item[3].rsplit('-', 2)
+        if package in specs:
+            raise ValueError(f'Duplicate locked package: {package}')
+        specs[package] = f'{item[1]}::{package}={version}={build}'
+    if any(pkg.split('=')[0] not in specs for pkg in action['condaPackages']):
+        raise ValueError('The lock must include every declared package')
+    directory = resources / 'locks'
+    directory.mkdir(exist_ok=True)
+    shutil.copyfile(source, directory / name)
+    (directory / (name + '.specs')).write_text('\n'.join(specs.values()) + '\n')
+
+
 def build():
     actions = [item for item in json.loads(CATALOG.read_text()) if item['platform'] == 'macos']
     ids = {item['id'] for item in actions}
@@ -30,6 +56,8 @@ def build():
             raise ValueError('Invalid Conda package')
         if any(not re.fullmatch(r'[a-zA-Z][a-zA-Z0-9.]*', p) for p in action.get('rPackages', [])):
             raise ValueError('Invalid R package')
+        if not all(c in ('conda-forge', 'bioconda') for c in action.get('channels', ['conda-forge'])):
+            raise ValueError('Invalid channel')
     with tempfile.TemporaryDirectory(prefix='bioinfobuddy-macos-') as temporary:
         stage = Path(temporary)
         app = stage / 'BioInfoBuddy Launcher.app'
@@ -43,8 +71,8 @@ def build():
             'CFBundleName': 'BioInfoBuddy Launcher',
             'CFBundleDisplayName': 'BioInfoBuddy Launcher',
             'CFBundlePackageType': 'APPL',
-            'CFBundleShortVersionString': '1.0.0',
-            'CFBundleVersion': '1',
+            'CFBundleShortVersionString': '1.1.0',
+            'CFBundleVersion': '2',
             'LSMinimumSystemVersion': '13.0',
             'LSUIElement': True,
             'CFBundleURLTypes': [{'CFBundleURLName': 'BioInfoBuddy environment installer', 'CFBundleURLSchemes': ['bioinfobuddy'], 'CFBundleTypeRole': 'Viewer'}],
@@ -65,7 +93,20 @@ def build():
             if action.get('rPackages'):
                 packages = ','.join(json.dumps(p) for p in action['rPackages'])
                 r_program = f'packages <- c({packages}); managed_library <- Sys.getenv("R_LIBS_USER"); dir.create(managed_library, recursive=TRUE, showWarnings=FALSE); .libPaths(managed_library); missing <- packages[!vapply(packages, requireNamespace, logical(1), quietly=TRUE)]; if(length(missing)) install.packages(missing, lib=managed_library, repos="https://cloud.r-project.org"); stopifnot(all(vapply(packages, requireNamespace, logical(1), quietly=TRUE)))'
-            cases += [f"    {action['id']})", f"      action_title={shlex.quote(action['title'])}", f"      env_name={shlex.quote(action['envName'])}", f"      conda_packages=({' '.join(shlex.quote(p) for p in action['condaPackages'])})", f"      r_program={shlex.quote(r_program)}", '      ;;']
+            if action.get('lockFile'):
+                bundle_lock(action, resources)
+            channels = ' '.join(action.get('channels', ['conda-forge']))
+            packages = ' '.join(shlex.quote(p) for p in action['condaPackages'])
+            cases.extend([
+                f"    {action['id']})",
+                f"      action_title={shlex.quote(action['title'])}",
+                f"      env_name={shlex.quote(action['envName'])}",
+                f"      conda_packages=({packages})",
+                f"      conda_channels=({channels})",
+                f"      lock_file={shlex.quote(action.get('lockFile', ''))}",
+                f"      r_program={shlex.quote(r_program)}",
+                '      ;;',
+            ])
             command = resources / 'actions' / (action['id'] + '.command')
             command.write_text('#!/bin/bash\nscript_dir="$(cd "$(dirname "$0")" && pwd)"\nexec /bin/bash "$script_dir/../install.sh" ' + shlex.quote(action['id']) + '\n')
             command.chmod(0o755)

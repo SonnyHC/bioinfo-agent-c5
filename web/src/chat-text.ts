@@ -51,7 +51,7 @@ function joined(groups: AssistantTextPart[][], separator: string): AssistantText
   for (const group of groups) {
     if (!group.length) continue;
     if (result.length) result.push({ text: separator });
-    result.push(...group);
+    for (const part of group) result.push(part);
   }
   return result;
 }

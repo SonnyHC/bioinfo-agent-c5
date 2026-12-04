@@ -85,6 +85,10 @@ def stage_environment(platform, output):
     if mac:
         actions = json.loads((ROOT / 'native/environment-launcher/catalog.json').read_text())
         files = ['catalog.sh', 'install.sh', *(f"actions/{item['id']}.command" for item in actions if item['platform'] == 'macos')]
+        for item in actions:
+            if item['platform'] == 'macos' and item.get('lockFile'):
+                lock = 'locks/' + item['lockFile']
+                files.extend([lock, lock + '.specs'])
     else:
         files = ['core.ps1', 'run.ps1', 'receive.ps1', 'catalog.json']
     with zipfile.ZipFile(archive) as bundle:

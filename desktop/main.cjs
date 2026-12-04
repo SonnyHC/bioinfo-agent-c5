@@ -5,6 +5,7 @@ const path = require('node:path');
 const { APP_ORIGIN, SCHEME, appURL, isWorkbench, externalURL, protocolHandler } = require('./protocol.cjs');
 const { installEnvironment } = require('./environment.cjs');
 const { inspectRequest } = require('./inspect.cjs');
+const { createRunner } = require('./runner.cjs');
 
 app.setName('BioInfoBuddy');
 app.enableSandbox();
@@ -13,6 +14,8 @@ protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: {
 } }]);
 
 let mainWindow;
+let runner;
+let closing = false;
 const previews = new Set();
 const isolated = { nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, webviewTag: false };
 
@@ -98,10 +101,23 @@ async function initialize() {
     inspectRequest, chatRequest: body => chatRequest(body, (url, options) => net.fetch(url, { ...options, credentials: 'omit' })),
     fetchFile: url => net.fetch(url),
   }));
-  ipcMain.handle('environment:install', async (event, id) => {
+  const handleWorkbench = (name, action) => ipcMain.handle(name, (event, ...args) => {
     const frame = event.senderFrame;
     if (event.sender !== mainWindow?.webContents || !frame || frame !== event.sender.mainFrame || !isWorkbench(frame.url)) throw new Error('请从工作台打开。');
-    await installEnvironment(environmentDir, id);
+    return action(...args);
+  });
+  handleWorkbench('environment:install', id => installEnvironment(environmentDir, id));
+  runner = createRunner(path.join(app.getPath('userData'), 'script-runs'));
+  for (const method of ['listEnvironments', 'start', 'get', 'stop', 'list', 'readArtifact']) {
+    handleWorkbench('runner:' + method, runner[method]);
+  }
+  handleWorkbench('runner:saveArtifact', async (id, name) => {
+    const {canceled, filePath} = await dialog.showSaveDialog(mainWindow, {
+      title: '保存运行结果', defaultPath: path.join(app.getPath('downloads'), path.basename(name)),
+    });
+    if (canceled || !filePath) return false;
+    await runner.copyArtifact(id, name, filePath);
+    return true;
   });
   configureSession(session.defaultSession);
   configureMenu();
@@ -115,6 +131,13 @@ async function initialize() {
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
+  app.on('before-quit', event => {
+    if (!runner || closing) return;
+    event.preventDefault();
+    const current = runner;
+    closing = true;
+    void current.close().finally(() => app.quit());
+  });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
   app.whenReady().then(initialize).catch(() => {
     dialog.showErrorBox('BioInfoBuddy 启动失败', '请重新安装 BioInfoBuddy 后打开。');

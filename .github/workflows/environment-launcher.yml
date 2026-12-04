@@ -6,6 +6,7 @@ on:
       - 'web/src/environment-launcher.ts'
       - 'web/public/resources/launcher/**'
       - 'tests/environment-launcher.test.ts'
+      - 'scripts/package-desktop.py'
       - '.github/workflows/environment-launcher.yml'
   pull_request:
     paths:
@@ -13,10 +14,46 @@ on:
       - 'web/src/environment-launcher.ts'
       - 'web/public/resources/launcher/**'
       - 'tests/environment-launcher.test.ts'
+      - 'scripts/package-desktop.py'
       - '.github/workflows/environment-launcher.yml'
 permissions:
   contents: read
 jobs:
+  macos-spatial:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/conda_pkgs_dir
+          key: spatial-osx-arm64-${{ hashFiles('native/environment-launcher/locks/spatial-osx-arm64.explicit.txt') }}
+      - uses: conda-incubator/setup-miniconda@v4
+        with:
+          miniforge-version: latest
+          pkgs-dirs: ~/conda_pkgs_dir
+          activate-environment: ''
+      - name: Resolve spatial dependencies and run the packaged installer
+        shell: bash -el {0}
+        env:
+          CONDA_OVERRIDE_OSX: '13.0'
+          CONDA_SUBDIR: osx-arm64
+        run: |
+          set -eo pipefail
+          test "$(uname -m)" = arm64
+          unzip -q web/public/resources/launcher/BioInfoBuddy-Launcher-macOS.zip -d "$RUNNER_TEMP/launcher"
+          resources="$RUNNER_TEMP/launcher/BioInfoBuddy Launcher.app/Contents/Resources"
+          source "$resources/catalog.sh"
+          load_action spatial-macos
+          channels=()
+          for channel in "${conda_channels[@]}"; do channels+=(--channel "$channel"); done
+          conda create --yes --prefix "$RUNNER_TEMP/solve-probe" --dry-run \
+            --override-channels --strict-channel-priority "${channels[@]}" "${conda_packages[@]}"
+          export CONDA_EXE="$(conda info --base)/bin/conda"
+          /bin/bash "$resources/actions/spatial-macos.command"
+          conda list --prefix "$HOME/.local/share/bioinfobuddy/environments/st" --explicit --sha256 > "$RUNNER_TEMP/installed.txt"
+          diff <(awk '/^https:/ {print}' "$resources/locks/$lock_file" | sort) \
+               <(awk '/^https:/ {print}' "$RUNNER_TEMP/installed.txt" | sort)
   windows:
     runs-on: windows-latest
     steps:

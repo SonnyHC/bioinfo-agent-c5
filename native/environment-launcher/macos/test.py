@@ -64,6 +64,7 @@ sys.exit(99)
         assert '--override-channels' in create and 'conda-forge' in create
 
         (state / 'environments/sc_r_mac/conda-meta').mkdir(parents=True)
+        (state / 'environments/sc_r_mac/conda-meta/history').touch()
         events.write_text('')
         result = run('case-single-cell-macos')
         assert result.returncode == 0, result.stdout + result.stderr
@@ -81,6 +82,18 @@ sys.exit(99)
             assert result.returncode == 3 and '另一个环境正在安装' in result.stdout
         result = run('spatial-macos')
         assert result.returncode == 0, result.stdout + result.stderr
+        transactions = [json.loads(line) for line in events.read_text().splitlines()]
+        spatial_create = next(args for args in reversed(transactions) if args[0] == 'create')
+        assert spatial_create[-2:] == ['--file', str(resources / 'locks/spatial-osx-arm64.explicit.txt')]
+        assert spatial_create[4:-2] == ['--override-channels', '--channel', 'conda-forge', '--channel', 'bioconda']
+        (state / 'environments/st/conda-meta').mkdir(parents=True)
+        (state / 'environments/st/conda-meta/history').touch()
+        result = run('spatial-macos')
+        assert result.returncode == 0, result.stdout + result.stderr
+        transactions = [json.loads(line) for line in events.read_text().splitlines()]
+        spatial_update = next(args for args in reversed(transactions) if args[0] == 'install')
+        assert spatial_update[-2:] == ['--file', str(resources / 'locks/spatial-osx-arm64.explicit.txt.specs')]
+        assert '--strict-channel-priority' in spatial_update
         result = run('single-cell-macos;touch /tmp/invalid')
         assert result.returncode == 2
         print('macOS launcher: spaced paths, create/update, R dependencies, failure propagation, concurrent lock and invalid action passed (stub Conda).')

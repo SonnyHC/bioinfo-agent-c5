@@ -17,6 +17,8 @@ environment_prefix="$state_root/environments/$env_name"
 if [ "$mode" = '--dry-run' ]; then
   printf 'action=%s\nenvironment=%s\n' "$action" "$environment_prefix"
   printf 'conda-package=%s\n' "${conda_packages[@]}"
+  printf 'channel=%s\n' "${conda_channels[@]}"
+  if [ -n "$lock_file" ]; then printf 'lock=%s\n' "$lock_file"; fi
   if [ -n "$r_program" ]; then printf 'Rscript=%s\n' "$r_program"; fi
   exit 0
 fi
@@ -77,16 +79,27 @@ fi
 
 printf 'Conda: %s\n环境目录: %s\n\n' "$conda_bin" "$environment_prefix"
 export CONDA_SUBDIR=osx-arm64
-if [ -d "$environment_prefix/conda-meta" ]; then
-  "$conda_bin" install --yes --prefix "$environment_prefix" --override-channels --channel conda-forge "${conda_packages[@]}"
-else
-  "$conda_bin" create --yes --prefix "$environment_prefix" --override-channels --channel conda-forge "${conda_packages[@]}"
+operation=create
+if [ -d "$environment_prefix/conda-meta" ]; then operation=install; fi
+channel_args=(--override-channels)
+for channel in "${conda_channels[@]}"; do channel_args+=(--channel "$channel"); done
+package_args=("${conda_packages[@]}")
+if [ -n "$lock_file" ]; then
+  lock_path="$script_dir/locks/$lock_file"
+  if [ "$operation" = install ]; then
+    # Solve the exact locked builds together with packages already in this prefix.
+    lock_path="$lock_path.specs"
+    channel_args+=(--strict-channel-priority)
+  fi
+  package_args=(--file "$lock_path")
 fi
+"$conda_bin" "$operation" --yes --prefix "$environment_prefix" "${channel_args[@]}" "${package_args[@]}"
 if [ -n "$r_program" ]; then
   R_LIBS='' R_LIBS_SITE='' R_LIBS_USER="$environment_prefix/lib/R/library" "$conda_bin" run --no-capture-output --prefix "$environment_prefix" Rscript --vanilla -e "$r_program"
 fi
 case "$env_name" in
   sc_r_mac) R_LIBS='' R_LIBS_SITE='' R_LIBS_USER="$environment_prefix/lib/R/library" "$conda_bin" run --no-capture-output --prefix "$environment_prefix" Rscript --vanilla -e 'stopifnot(getRversion() >= "4.4"); sessionInfo()';;
+  st) "$conda_bin" run --no-capture-output --prefix "$environment_prefix" python -I -c 'import scanpy, scanorama, squidpy; from importlib.metadata import version; print(", ".join(p + " " + version(p) for p in ("scanpy", "scanorama", "squidpy")))';;
   *) "$conda_bin" run --no-capture-output --prefix "$environment_prefix" python -I -c 'import scanpy, anndata; print("Scanpy", scanpy.__version__)';;
 esac
 printf '\n安装完成。使用以下命令进入环境：\n'

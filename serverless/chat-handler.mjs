@@ -36,13 +36,19 @@ export async function chatRequest(body, fetcher = fetch) {
     });
     if (!response.ok) {
       // Provider errors can echo request fields. Never return or log them.
+      if (response.status === 400 || response.status === 413) {
+        const detail = await response.json().catch(() => ({}));
+        const reason = String(detail?.error?.code ?? '') + ' ' + String(detail?.error?.message ?? '');
+        if (/context_length_exceeded|maximum context length|context window|context length|input.*(?:too long|token limit)|上下文.{0,12}(?:超过|超限)/i.test(reason)) {
+          return {status:400,data:{code:'context_length',error:'模型的输入窗口已满，请缩短当前问题。'}};
+        }
+      }
       const descriptions = { 401: 'API Key 无效，请检查密钥及所属平台、地域。', 402: '模型账户余额不足，请充值后重试。', 403: '没有此模型的调用权限，请在提供商控制台开通。', 404: '模型或接入点不存在，请检查模型 ID。', 429: '模型请求超出额度或频率限制，请查看账户额度后重试。', 400: '模型不接受此请求，请检查模型名称或新建对话。' };
       return { status: response.status >= 500 ? 502 : response.status, data: { error: descriptions[response.status] || '模型服务暂时不可用，请稍后重试。' } };
     }
     const data = await response.json();
     const message = data.choices?.[0]?.message;
     if (!message || message.role !== 'assistant') throw new Error('Invalid response');
-    if (data.choices[0].finish_reason === 'length') return {status:422,data:{error:'模型输出达到长度上限，请缩短问题或换用非思考模型。'}};
     return { status: 200, data: { message, finishReason: data.choices[0].finish_reason } };
   } catch {
     return { status: 502, data: { error: '模型连接超时或不可用，请稍后重试。' } };
@@ -57,12 +63,15 @@ export default async function handler(req, res) {
   let body = req.body;
   try {
     if (body === undefined) {
-      let content = '';
+      const chunks = [];
+      let bytes = 0;
       for await (const chunk of req) {
-        content += chunk;
-        if (Buffer.byteLength(content) > 512000) throw new Error('too large');
+        const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        bytes += data.length;
+        if (bytes > 512000) throw new Error('too large');
+        chunks.push(data);
       }
-      body = JSON.parse(content);
+      body = JSON.parse(Buffer.concat(chunks, bytes).toString('utf8'));
     } else if (typeof body === 'string') body = JSON.parse(body);
     if (Buffer.byteLength(JSON.stringify(body)) > 512000) throw new Error('too large');
   } catch {

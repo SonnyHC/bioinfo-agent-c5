@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chatRequest } from '../serverless/chat-handler.mjs';
-import { requestModel } from '../web/src/model-api.ts';
+import { modelRequestBody, requestModel } from '../web/src/model-api.ts';
+import type { Message } from '../web/src/agent-loop.ts';
 import { providers, savedSettings, storeSettings } from '../web/src/model-settings.ts';
 const base = {apiKey:'test-key-only',messages:[{role:'user',content:'hello'}]};
 const answer = () => new Response(JSON.stringify({choices:[{message:{role:'assistant',content:'ok'},finish_reason:'stop'}]}));
@@ -70,10 +71,81 @@ test('provider settings isolate credentials, migrate old DeepSeek names and resp
   } finally {for(const [key,descriptor] of descriptors) if(descriptor)Object.defineProperty(globalThis,key,descriptor);else Reflect.deleteProperty(globalThis,key);}
 });
 
-test('upstream errors stay redacted and truncated answers are not reported as success',async()=>{
+test('upstream errors stay redacted and the agent receives a truncated answer and stop reason',async()=>{
   for(const status of [400,401,403,404,429,500]) {
     const result=await chatRequest({...base,model:'deepseek-flash'},async()=>new Response('test-key-only echoed',{status}));
     assert(result.status>=400);assert(!JSON.stringify(result.data).includes('test-key-only'));
   }
-  assert.equal((await chatRequest({...base,model:'deepseek-flash'},async()=>new Response(JSON.stringify({choices:[{message:{role:'assistant',content:''},finish_reason:'length'}]})))).status,422);
+  const partial = await chatRequest({...base,model:'deepseek-flash'},async()=>Response.json({choices:[{message:{role:'assistant',content:'已经写到这里'},finish_reason:'length'}]}));
+  assert.equal(partial.status,200);
+  assert.equal(partial.data.message.content,'已经写到这里');
+  assert.equal(partial.data.finishReason,'length');
+});
+
+test('the request budget counts UTF-8 bytes and retains the question and tool/result pairs',()=>{
+  const records: Message[] = [{role:'system',content:'系统'}];
+  for (let i=0; i<80; i++) records.push({role:'user',content:`旧问题 ${i}`},{role:'assistant',content:'旧内容'.repeat(2000)});
+  records.push({role:'user',content:'最新问题'});
+  for (let i=0; i<120; i++) {
+    records.push({role:'assistant',content:null,tool_calls:[{id:String(i),type:'function',function:{name:'tool',arguments:'{}'}}]},
+      {role:'tool',tool_call_id:String(i),content:'字'.repeat(8000)});
+  }
+  records.push({role:'assistant',content:'首'.repeat(200_000)+'续写锚点',pending:'text'});
+  const settings = {provider:'deepseek' as const,model:'demo',workspace:'',key:'local-test-only',remember:false};
+  const body = modelRequestBody(settings, records, [], '接着写');
+  assert(Buffer.byteLength(JSON.stringify(body)) <= 512_000);
+  assert(body.messages.length <= 100);
+  assert.equal(body.messages[0].content,'系统');
+  assert(body.messages.some(m=>m.content==='最新问题'));
+  assert(body.messages.at(-2)?.content?.endsWith('续写锚点'));
+  assert.equal(body.messages.at(-1)?.content,'接着写');
+  for (const [i, message] of body.messages.entries()) if (message.role==='tool') {
+    assert.equal(body.messages[i-1].tool_calls?.[0].id,message.tool_call_id);
+  }
+  assert.equal(records.at(-1)?.content?.length,200004);
+  assert.equal(records.length,403);
+});
+
+test('a smaller provider window retries with less history and retains the active answer tail',async()=>{
+  const messages:Message[]=[{role:'system',content:'系统'}];
+  for (let i=0;i<50;i++) messages.push({role:'user',content:`问题${i}`},{role:'assistant',content:'旧答案。'.repeat(700)});
+  messages.push({role:'user',content:'现在的问题'},{role:'assistant',content:'长文。'.repeat(10_000)+'当前位置',pending:'text'});
+  const sizes:number[]=[];
+  const originalFetch=globalThis.fetch;
+  try {
+    globalThis.fetch=async (_url,init)=>{
+      const raw=String(init?.body);
+      sizes.push(Buffer.byteLength(raw));
+      const sent=JSON.parse(raw);
+      assert(sent.messages.some((message:Message)=>message.content==='现在的问题'));
+      assert(sent.messages.at(-2).content.endsWith('当前位置'));
+      return sizes.length<3 ? Response.json({code:'context_length'},{status:400})
+        : Response.json({message:{role:'assistant',content:'余下部分。'},finishReason:'stop'});
+    };
+    const received=await requestModel({provider:'qwen',key:'local-only-key',model:'demo',workspace:'',remember:false},messages,[],new AbortController().signal,'续写');
+    assert.equal(received.content,'余下部分。');
+    assert.equal(sizes.length,3);
+    assert(sizes[0]>sizes[1] && sizes[1]>sizes[2]);
+  } finally {globalThis.fetch=originalFetch;}
+
+  const upstream=await chatRequest({...base,model:'demo'},async()=>Response.json({error:{code:'context_length_exceeded',message:'includes test-key-only'}},{status:400}));
+  assert.equal(upstream.data.code,'context_length');
+  assert(!JSON.stringify(upstream.data).includes('test-key-only'));
+});
+
+test('the web gateway decodes UTF-8 only after joining request chunks',async()=>{
+  const {default:handler}=await import('../serverless/chat-handler.mjs');
+  const originalFetch=globalThis.fetch;
+  let status=0, response='';
+  try {
+    const bytes=Buffer.from(JSON.stringify({...base,model:'demo',messages:[{role:'user',content:'续写中文。'}]}));
+    const split=bytes.indexOf(Buffer.from('续')) + 1;
+    globalThis.fetch=async (_url,init)=>{
+      assert.equal(JSON.parse(String(init?.body)).messages[0].content,'续写中文。');
+      return answer();
+    };
+    await handler({method:'POST',headers:{'content-type':'application/json'},async *[Symbol.asyncIterator](){yield bytes.subarray(0,split);yield bytes.subarray(split);}},
+      {setHeader(){},set statusCode(value:number){status=value;},end(value:string){response=value;}});
+    assert.equal(status,200); assert.equal(JSON.parse(response).message.content,'ok');
+  } finally {globalThis.fetch=originalFetch;}
 });

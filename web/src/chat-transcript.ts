@@ -28,6 +28,10 @@ export function chatTranscript(messages: Message[], events: ToolEvent[]) {
       savedByTool.clear();
     }
     if (message.role !== 'assistant') return;
+    if (message.pending) {
+      prose.set(index, message.content ? [{text:message.content}] : []);
+      return;
+    }
     const parsed = parseAssistantContent(message.content ?? '');
     prose.set(index, parsed.parts);
     for (const call of message.tool_calls ?? []) {
@@ -44,7 +48,18 @@ export function chatTranscript(messages: Message[], events: ToolEvent[]) {
       record(name, file.content.replaceAll('\0', ''), 'done');
     }
   });
-  return { prose, byId, archived, latest: [...rows.values()], fileContents: Object.fromEntries(contents) };
+  const latest = [...rows.values()];
+  // An older entry script must use the helper files available in its own turn.
+  function filesAtTurn(end?: number) {
+    const saved = new Map<string, FileRow>();
+    for (const [index, files] of archived) {
+      if (end !== undefined && index > end) break;
+      for (const file of files) if (file.state === 'done') saved.set(file.name, file);
+    }
+    if (end === undefined) for (const file of latest) if (file.state === 'done') saved.set(file.name, file);
+    return [...saved.values()];
+  }
+  return { prose, byId, archived, latest, filesAtTurn, fileContents: Object.fromEntries(contents) };
 }
 
 // A reload can interrupt the second tool in a batch after the first file was saved.
