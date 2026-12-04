@@ -217,29 +217,46 @@ test('retired synthetic examples are unavailable and never contact the analysis 
   } finally { globalThis.fetch = originalFetch; }
 });
 
-test('cancelling while an inspection response is decoded does not save an imported dataset', async () => {
+test('cancelling during local table inspection does not save an imported dataset', async () => {
   const { importDataset } = await import('../web/src/api.ts');
-  const originalFetch = globalThis.fetch;
   const controller = new AbortController();
   const before = (await list<{id:string}>('datasets')).map(item=>item.id).sort();
-  let inspected = false;
-  try {
-    globalThis.fetch = async (url, init) => {
-      assert.equal(String(url), '/api/analysis');
-      assert.equal(JSON.parse(String(init?.body)).action, 'inspect');
-      const response = new Response('{}');
-      response.json = async () => {
-        inspected = true;
-        controller.abort();
-        return {rows:1,columns:[{name:'value',type:'number',missing:0}],preview:[{value:1}],sha256:'cancelled-inspection'};
-      };
-      return response;
-    };
-    await assert.rejects(
-      importDataset(new File(['value\n1\n'], 'cancelled-inspection.csv', {type:'text/csv'}), controller.signal),
-      error => error instanceof Error && error.name === 'AbortError',
-    );
-    assert.equal(inspected, true);
-    assert.deepEqual((await list<{id:string}>('datasets')).map(item=>item.id).sort(), before);
-  } finally { globalThis.fetch = originalFetch; }
+  const file = new File(['value\n1\n'], 'cancelled-inspection.csv');
+  const readBytes = file.arrayBuffer.bind(file);
+  file.arrayBuffer = async () => {
+    const bytes = await readBytes();
+    controller.abort();
+    return bytes;
+  };
+  await assert.rejects(importDataset(file, controller.signal), {name:'AbortError'});
+  assert.deepEqual((await list<{id:string}>('datasets')).map(item=>item.id).sort(), before);
+});
+
+test('raw dataset tools return format and paged paths without file content or inferred table statistics', async () => {
+  const { importDatasets } = await import('../web/src/api.ts');
+  const { executeTool } = await import('../web/src/agent-tools.ts');
+  const files = Array.from({ length: 27 }, (_, index) => {
+    const file = new File(['raw bytes retained on device'], `sample-${String(index).padStart(2, '0')}.h5ad`);
+    Object.defineProperty(file, 'webkitRelativePath', { value: 'samples/' + file.name });
+    return file;
+  });
+  const dataset = await importDatasets(files);
+  const signal = new AbortController().signal;
+  const args = { datasetId: dataset.id };
+  const inspected = await executeTool('bio_inspect_dataset', args, signal) as Record<string, unknown>;
+  assert.equal(inspected.kind, 'raw');
+  assert.equal(inspected.fileCount, files.length);
+  assert(!('rows' in inspected) && !('preview' in inspected));
+  const getPage = (offset: number) => executeTool('bio_list_dataset_files', { ...args, offset }, signal) as
+    Promise<{ files: { path: string; size: number }[]; total: number; nextOffset: number | null }>;
+  const first = await getPage(0);
+  assert.equal(first.files.length, 25);
+  assert.equal(first.total, files.length);
+  const second = await getPage(first.nextOffset!);
+  assert.equal(second.nextOffset, null);
+  const all = [...first.files, ...second.files];
+  assert.deepEqual(all.map(file => file.path).sort(), files.map(file => file.webkitRelativePath).sort());
+  assert(all.every(file => file.size === files[0].size));
+  assert(!JSON.stringify(all).includes('raw bytes retained'));
+  await assert.rejects(getPage(-1), /非负整数/);
 });

@@ -107,8 +107,9 @@ def stage_app(resources, platform):
     metadata = {'name': 'bioinfobuddy', 'productName': 'BioInfoBuddy', 'version': VERSION,
                 'private': True, 'main': 'desktop/main.cjs'}
     (app / 'package.json').write_text(json.dumps(metadata, indent=2) + '\n')
-    for module in (ROOT / 'desktop').glob('*.cjs'):
-        shutil.copy2(module, app / 'desktop' / module.name)
+    for module in (ROOT / 'desktop').iterdir():
+        if module.suffix in {'.cjs', '.mjs'}:
+            shutil.copy2(module, app / 'desktop' / module.name)
     for name in ['config/model-providers.json', 'serverless/chat-handler.mjs', 'THIRD_PARTY_NOTICES.md']:
         path = app / name
         path.parent.mkdir(parents=True, exist_ok=True)

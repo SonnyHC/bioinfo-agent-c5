@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Download, Play, RefreshCw, Square } from 'lucide-react';
 import type { FileRow } from './chat-transcript';
 import type { DesktopRunner, ScriptEnvironment, ScriptRun } from './script-run-types';
-import { read } from './storage';
+import { iterateDatasetFiles, readDatasetFileChunks } from './api';
 import './script-runner.css';
 
 const statuses = { running: '运行中', completed: '已完成', failed: '失败', stopped: '已停止' };
@@ -47,7 +47,10 @@ export default function ScriptRunner({ runner, conversationId, file, files = [],
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
+  const [preparing, setPreparing] = useState('');
+  const transfer = useRef<AbortController | null>(null);
   const filename = file?.name;
+  useEffect(() => () => transfer.current?.abort(), [conversationId, filename]);
   useEffect(() => {
     let active = true;
     setLoading(true);
@@ -94,21 +97,46 @@ export default function ScriptRunner({ runner, conversationId, file, files = [],
     if (!file || !environmentId || pending) return;
     setPending(true);
     setError('');
+    const controller = new AbortController();
+    transfer.current = controller;
+    let inputSession: string | undefined;
     try {
-      const inputs = [];
       if (datasetId) {
-        const data = await read<{ name: string; file: Blob }>('datasets', datasetId);
-        inputs.push({ name: data.name, bytes: new Uint8Array(await data.file.arrayBuffer()) });
+        setPreparing('正在准备运行数据…');
+        inputSession = await runner.beginInputs(conversationId);
+        for await (const data of iterateDatasetFiles(datasetId)) {
+          controller.signal.throwIfAborted();
+          setPreparing('正在准备 ' + data.path);
+          let offset = 0;
+          if (!data.size) {
+            await runner.appendInput(inputSession, conversationId, {path:data.path, size:0, offset:0, bytes:new Uint8Array()});
+          } else {
+            for await (const bytes of readDatasetFileChunks(datasetId, data)) {
+              controller.signal.throwIfAborted();
+              await runner.appendInput(inputSession, conversationId, {path:data.path, size:data.size, offset, bytes});
+              offset += bytes.length;
+            }
+            if (offset !== data.size) throw new Error('输入文件读取不完整：' + data.path);
+          }
+        }
+        controller.signal.throwIfAborted();
+        setPreparing('');
       }
       const run = await runner.start({
         conversationId, environmentId, script: { name: file.name, content: file.content },
         files: files.filter(other => other.name !== file.name && other.state === 'done')
-          .map(other => ({ name: other.name, content: other.content })), inputs,
+          .map(other => ({ name: other.name, content: other.content })), inputSession,
       });
+      inputSession = undefined;
       setRuns(current => [run, ...current.filter(record => record.id !== run.id)]);
       setSelected(run.id);
-    } catch (reason) { setError(message(reason)); }
-    finally { setPending(false); }
+    } catch (reason) { if (!controller.signal.aborted) setError(message(reason)); }
+    finally {
+      if (inputSession) await runner.discardInputs(inputSession, conversationId).catch(reason => setError(message(reason)));
+      transfer.current = null;
+      setPreparing('');
+      setPending(false);
+    }
   }
 
   async function stop() {
@@ -131,12 +159,14 @@ export default function ScriptRunner({ runner, conversationId, file, files = [],
         {!environments.length && <option value="">{loading ? '正在查找…' : '未找到，请先在“环境配置”安装'}</option>}
         {environments.map(env => <option key={env.id} value={env.id}>{env.label}</option>)}
       </select></label>
-      <label>输入表格<select value={datasetId} disabled={pending} onChange={event => setDatasetId(event.target.value)}>
-        <option value="">不附加表格</option>{datasets.map(data => <option key={data.id} value={data.id}>{data.name}</option>)}
+      <label>输入数据<select value={datasetId} disabled={pending} onChange={event => setDatasetId(event.target.value)}>
+        <option value="">不附加数据</option>{datasets.map(data => <option key={data.id} value={data.id}>{data.name}</option>)}
       </select></label>
       <button className="button script-start" type="button" disabled={loading || pending || running || !environmentId} onClick={() => void start()}><Play size={14}/>运行</button>
     </div>}
-    {file && datasetId && <p className="script-note">脚本可用原文件名读取选中的表格。</p>}
+    {preparing && <div className="script-history"><span role="status">{preparing}</span>
+      <button type="button" className="button" onClick={() => transfer.current?.abort()}>取消准备</button></div>}
+    {file && datasetId && <p className="script-note">脚本可用原文件名和目录相对路径读取选中的数据。</p>}
     {error && <p role="alert" className="script-error">{error}</p>}
     {!!runs.length && <div className="script-history">
       <label>运行记录<select value={selected} disabled={pending} onChange={event => setSelected(event.target.value)}>

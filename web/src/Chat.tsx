@@ -1,6 +1,8 @@
 import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, ArrowUpRight, BookOpen, Check, Database, Dna, Download, History, LoaderCircle, Menu, MessageSquare, Package, Plus, Settings2, Square, Terminal, Upload, X } from 'lucide-react';
-import { api, importDataset } from './api';
+import { ArrowUp, ArrowUpRight, BookOpen, Check, Database, Dna, Download, FolderOpen, History, LoaderCircle, Menu, MessageSquare, Package, Plus, Settings2, Square, Terminal, Upload, X } from 'lucide-react';
+import { api, importDatasets } from './api';
+import type { Dataset, ImportProgress } from './types';
+import DatasetFiles, { formatBytes } from './DatasetFiles';
 import { providers, PROVIDER, savedSettings, storeSettings, type Provider, type ModelSettings } from './model-settings';
 import { requestModel } from './model-api';
 import { list, save } from './storage';
@@ -35,13 +37,18 @@ const primaryNavigation = [
 
 interface ReplyNotice { state: 'stopped' | 'error'; text: string }
 interface Conversation {
-  id: string; title: string; createdAt: string; messages: Message[]; events: ToolEvent[]; skillId?: string;
+  id: string; title: string; createdAt: string; messages: Message[]; events: ToolEvent[]; skillId?: string; datasetId?: string;
   awaitingReply?: boolean;
   // User turn numbers stay stable when interrupted tool calls are recovered.
   replyNotices?: Record<number, ReplyNotice>;
 }
 const fresh = (): Conversation => ({ id: crypto.randomUUID(), title: '新对话', createdAt: new Date().toISOString(), messages: [], events: [] });
-interface ChatDataset {id:string; name:string}
+function datasetPrompt(dataset: Dataset) {
+  const task = dataset.kind === 'raw'
+    ? '请查看文件清单，说明数据结构以及适合的分析方法。'
+    : '请检查表格的字段、数据质量和适合的分析方法。';
+  return `数据「${dataset.name}」（数据 ID：${dataset.id}）。${task}`;
+}
 function finishWithNotice(chat: Conversation, notice: ReplyNotice): Conversation {
   const turn = chat.messages.filter(message => message.role === 'user').length;
   return { ...chat, awaitingReply: false, replyNotices: { ...chat.replyNotices, [turn]: notice } };
@@ -73,7 +80,7 @@ export default function Chat() {
   const [conversation, setConversation] = useState<Conversation>(fresh);
   const transcript = useMemo(() => chatTranscript(conversation.messages, conversation.events), [conversation.messages, conversation.events]);
   const [history, setHistory] = useState<Conversation[]>([]);
-  const [datasets, setDatasets] = useState<ChatDataset[]>([]);
+  const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [input, setInput] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [model, setModel] = useState(providers.deepseek.model);
@@ -84,16 +91,20 @@ export default function Chat() {
   function restoreSettings(value:ModelSettings) {setProvider(value.provider);setApiKey(value.key);setModel(value.model);setWorkspace(value.workspace);setRemember(value.remember);}
   function openSettings() {restoreSettings(activeSettings.current);setError('');setSettings(true);}
   function closeSettings() {restoreSettings(activeSettings.current);setSettings(false);setError('');}
-  const [selectedDataset, setSelectedDataset] = useState<ChatDataset|null>(null);
+  const [selectedDataset, setSelectedDataset] = useState<Dataset|null>(null);
   const requestedDataset = useRef(new URLSearchParams(window.location.search).get('dataset'));
   const preparedRequest = useRef(false);
+  const suggestedInput = useRef('');
   const [remember, setRemember] = useState(false);
   const [settings, setSettings] = useState(false);
   const [examplePicker,setExamplePicker] = useState(false);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [uploading, setUploading] = useState(false);
+  const [progress, setProgress] = useState<ImportProgress | null>(null);
+  const [manifest, setManifest] = useState<Dataset | null>(null);
+  const importAbort = useRef<AbortController | null>(null);
+  const directory = useRef<HTMLInputElement>(null);
   const abort = useRef<AbortController | null>(null);
   const file = useRef<HTMLInputElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -112,32 +123,50 @@ export default function Chat() {
     void refreshData();
   }
   function navigate(next:MainView) { showRoute(`/?view=${next}`); }
+  function suggestDataset(dataset: Dataset) {
+    const suggestion = datasetPrompt(dataset);
+    const previous = suggestedInput.current;
+    setInput(value => value.trim() && value !== previous ? value : suggestion);
+    suggestedInput.current = suggestion;
+  }
   async function selectForChat(id: string, push = true) {
     try {
-      const selected = await api<ChatDataset>(`/datasets/${encodeURIComponent(id)}`);
+      const selected = await api<Dataset>(`/datasets/${encodeURIComponent(id)}`);
       setSelectedDataset(selected); setError('');
-      setInput(`请先检查表格「${selected.name}」（数据 ID：${selected.id}），说明字段含义、数据质量和适合的分析方法。`);
+      suggestDataset(selected);
       requestedDataset.current = id; preparedRequest.current = true;
       setView('chat'); mobileNavigation.current?.close();
       if (push) window.history.pushState({chatId: conversation.id}, '', `/?view=chat&dataset=${encodeURIComponent(id)}`);
       await refreshData();
     } catch (reason) {setError(reason instanceof Error ? reason.message : '无法打开此数据。');setView('chat');}
   }
-  function newChat() { setConversation(fresh()); setError(''); setInput(''); setSelectedDataset(null); navigate('chat'); }
+  function openConversation(chat: Conversation) {
+    setConversation(chat);
+    const selected = datasets.find(value => value.id === chat.datasetId);
+    setSelectedDataset(selected ?? null);
+    requestedDataset.current = selected?.id ?? null;
+    preparedRequest.current = true;
+    suggestedInput.current = '';
+    setInput('');
+    setError('');
+    navigate('chat');
+  }
+  function newChat() { openConversation(fresh()); }
   function useSkill(skill: AnalysisSkill) {
     if (started.current || loading) return;
-    setConversation({...fresh(), skillId:skill.id}); setError(''); setSelectedDataset(null);
-    setInput(skill.starter); navigate('chat');
+    openConversation({...fresh(), skillId:skill.id});
+    setInput(skill.starter);
   }
   async function refreshData() {
-    const data = await api<{datasets:ChatDataset[]}>('/datasets');
+    const data = await api<{datasets:Dataset[]}>('/datasets');
     setDatasets(data.datasets);
     if (requestedDataset.current && !preparedRequest.current) {
       const selected = data.datasets.find(item=>item.id===requestedDataset.current);
       preparedRequest.current = true;
-      if (selected) {setSelectedDataset(selected);setInput(`请先检查表格「${selected.name}」（数据 ID：${selected.id}），说明数据质量与分析建议。`);}
-      else setError(`${storageLocation}中找不到指定表格，请重新导入。`);
+      if (selected) {setSelectedDataset(selected);suggestDataset(selected);}
+      else setError(`${storageLocation}中找不到指定数据，请重新导入。`);
     }
+    return data.datasets;
   }
   useEffect(() => {
     document.title = desktop ? 'BioInfoBuddy' : 'bioinfobuddy';
@@ -147,18 +176,23 @@ export default function Chat() {
       const saved = savedSettings(current);
       restoreSettings(saved); activeSettings.current = saved; setSettings(false);
     } catch { setSettings(false); }
-    void Promise.all([list<Conversation>('chats'), refreshData()]).then(([saved]) => {
+    void Promise.all([list<Conversation>('chats'), refreshData()]).then(([saved, imported]) => {
       // Recover every saved conversation, including older history selections.
       const recovered = saved.map(recover);
       setHistory(recovered);
       const restored = recovered.find(item => item.id === window.history.state?.chatId)
         ?? (!requestedDataset.current ? recovered[0] : undefined);
-      if (restored) setConversation(restored);
+      if (restored) {
+        setConversation(restored);
+        if (!requestedDataset.current && restored.datasetId) {
+          setSelectedDataset(imported.find(item => item.id === restored.datasetId) ?? null);
+        }
+      }
     }).catch(reason => setError(String(reason.message))).finally(() => setLoading(false));
     const onFocus = () => { void refreshData().catch(() => {}); };
     window.addEventListener('focus', onFocus);
 
-    return () => { window.removeEventListener('focus', onFocus); };
+    return () => { window.removeEventListener('focus', onFocus); importAbort.current?.abort(); };
   }, []);
   useEffect(() => {
     if (!loading) window.history.replaceState({ ...window.history.state, chatId: conversation.id }, '');
@@ -202,6 +236,7 @@ export default function Chat() {
     if (resume) delete notices[conversation.messages.filter(message => message.role === 'user').length];
     let current: Conversation = {
       ...conversation, awaitingReply:true, replyNotices:notices,
+      datasetId: resume ? conversation.datasetId : selectedDataset?.id,
       messages:resume ? conversation.messages : [...conversation.messages, {role:'user', content:prompt}],
       title:conversation.messages.length ? conversation.title : prompt.slice(0, 28),
     };
@@ -221,7 +256,8 @@ export default function Chat() {
           const workflows = await skillPrompt(current.skillId);
           const names = Object.keys(transcript.fileContents);
           const fileContext = names.length ? `\n本轮开始前已保存在对话里的脚本文件名：${JSON.stringify(names)}` : '';
-          return requestModel(activeSettings.current, [{role:'system',content:`${systemPrompt}\n${workflows}${fileContext}`},...messages], toolDefinitions, signal, instruction);
+          const datasetContext = current.datasetId ? `\n用户选择了数据集 ID ${current.datasetId}，可按需检查该数据集。` : '';
+          return requestModel(activeSettings.current, [{role:'system',content:`${systemPrompt}\n${workflows}${fileContext}${datasetContext}`},...messages], toolDefinitions, signal, instruction);
         },
         execute: (name, args) => executeTool(name, args, signal, conversation.id),
         changed: async (messages, event, awaiting) => {
@@ -242,16 +278,54 @@ export default function Chat() {
     }
     finally { signal.removeEventListener('abort', onStop); started.current = false; setBusy(false); abort.current = null; }
   }
-  async function upload(selected: File) {
-    if (started.current) return;
-    started.current = true; setBusy(true); setUploading(true); setError('');
+  async function upload(selected: File[]) {
+    if (started.current || !selected.length) return;
+    const controller = new AbortController();
+    importAbort.current = controller;
+    started.current = true;
+    setBusy(true);
+    setError('');
+    setProgress({ loadedBytes: 0, totalBytes: selected.reduce((sum, file) => sum + file.size, 0), completedFiles: 0, totalFiles: selected.length });
     try {
-      const imported = await importDataset(selected);
-      setSelectedDataset(imported); await refreshData();
+      const imported = await importDatasets(selected, { signal: controller.signal, onProgress: setProgress });
       await selectForChat(imported.id);
+    } catch (reason) {
+      setError(controller.signal.aborted ? '已取消导入。' : reason instanceof Error ? reason.message : '导入失败。');
+    } finally {
+      started.current = false;
+      importAbort.current = null;
+      setBusy(false);
+      setProgress(null);
     }
-    catch (reason) { setError(reason instanceof Error ? reason.message : '导入失败。'); }
-    finally { started.current = false; setBusy(false); setUploading(false); }
+  }
+  function chooseFiles(event: React.ChangeEvent<HTMLInputElement>) {
+    const selected = Array.from(event.currentTarget.files ?? []);
+    event.currentTarget.value = '';
+    void upload(selected);
+  }
+  function clearRemovedDataset() {
+    const id = manifest?.id;
+    setManifest(null);
+    if (!id) return;
+    setDatasets(items => items.filter(item => item.id !== id));
+    if (selectedDataset?.id === id) {
+      setSelectedDataset(null);
+      requestedDataset.current = null;
+      preparedRequest.current = true;
+      if (input === suggestedInput.current) setInput('');
+      suggestedInput.current = '';
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('dataset') === id) {
+        url.searchParams.delete('dataset');
+        window.history.replaceState(window.history.state, '', url);
+      }
+    }
+    if (conversation.datasetId === id) {
+      const updated = {...conversation, datasetId: undefined};
+      if (conversation.messages.length) void persist(updated).catch(reason => setError(String(reason)));
+      else setConversation(updated);
+    }
+    void refreshData().catch(reason => setError(String(reason)));
   }
   function exportChat() {
     const blob = new Blob([JSON.stringify(conversation, null, 2)], { type: 'application/json' });
@@ -276,7 +350,7 @@ export default function Chat() {
       ))}
     </nav>
     <span className="chat-section-label">最近对话</span>
-    <nav className="chat-history" aria-label="最近对话">{history.map(item=><button key={item.id} disabled={busy} className={view==='chat'&&item.id===conversation.id?'active':''} onClick={()=>{setConversation(item);setError('');navigate('chat');}} title={item.title}><MessageSquare size={15}/><span>{item.title}</span></button>)}{!history.length&&<p>暂无对话。对话记录保存在{storageLocation}。</p>}</nav>
+    <nav className="chat-history" aria-label="最近对话">{history.map(item=><button key={item.id} disabled={busy} className={view==='chat'&&item.id===conversation.id?'active':''} onClick={()=>openConversation(item)} title={item.title}><MessageSquare size={15}/><span>{item.title}</span></button>)}{!history.length&&<p>暂无对话。对话记录保存在{storageLocation}。</p>}</nav>
     <div className="chat-rail-bottom"><button disabled={busy} onClick={()=>{mobileNavigation.current?.close();openSettings();}}><Settings2 size={16}/>{apiKey?'模型设置':'配置模型 API'}</button></div>
   </>;
   return <div className="chat-shell">
@@ -289,7 +363,7 @@ export default function Chat() {
         const scroll = event.currentTarget;
         followLatest.current = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 48;
       }}>
-        {!conversation.messages.length ? <section className="chat-welcome"><div className="chat-welcome-mark"><Dna size={38} strokeWidth={1.4}/></div><h1>开始生信分析</h1><div className="chat-starters"><button disabled={busy || loading} onClick={() => file.current?.click()}><Upload size={17}/>导入实验数据</button><button disabled={busy || loading} onClick={() => setExamplePicker(true)}><Database size={17}/>选择附件样例</button></div><div className="chat-examples"><span>可以这样问</span>{examplePrompts.map(prompt=><button key={prompt} disabled={busy||loading} onClick={()=>setInput(prompt)}>{prompt}</button>)}</div></section> : <div className="chat-transcript">{conversation.messages.map((message, index) => {
+        {!conversation.messages.length ? <section className="chat-welcome"><div className="chat-welcome-mark"><Dna size={38} strokeWidth={1.4}/></div><h1>开始生信分析</h1><div className="chat-starters"><button disabled={busy || loading} onClick={() => file.current?.click()}><Upload size={17}/>导入实验数据</button><button disabled={busy || loading} onClick={() => directory.current?.click()}><FolderOpen size={17}/>导入实验目录</button><button disabled={busy || loading} onClick={() => setExamplePicker(true)}><Database size={17}/>选择附件样例</button></div><div className="chat-examples"><span>可以这样问</span>{examplePrompts.map(prompt=><button key={prompt} disabled={busy||loading} onClick={()=>setInput(prompt)}>{prompt}</button>)}</div></section> : <div className="chat-transcript">{conversation.messages.map((message, index) => {
           if (message.role === 'user') turn++;
           const next = conversation.messages[index + 1];
           const notice = !next || next.role === 'user' ? conversation.replyNotices?.[turn] : undefined;
@@ -329,14 +403,29 @@ export default function Chat() {
         {!apiKey && <div className="chat-connection"><span>尚未配置模型 API，对话功能暂不可用；案例和其他页面不受影响。</span><button className="text-link" onClick={openSettings}>配置模型 API</button></div>}
         {error && <div className="chat-error" role="alert"><span>{error}</span><button className="icon-button" aria-label="关闭提示" onClick={() => setError('')}><X size={15}/></button></div>}
         {conversation.skillId && <div className="chat-skill-strip"><Package size={14}/><span>本轮技能：{skillCatalog.find(skill => skill.id === conversation.skillId)?.name ?? conversation.skillId}</span><button disabled={busy} onClick={()=>navigate('skills')}>管理技能</button><button disabled={busy} aria-label="取消本轮指定技能" onClick={()=>{const next = {...conversation,skillId:undefined};if(next.messages.length)void persist(next).catch(reason=>setError(String(reason.message)));else setConversation(next);}}>取消指定<X size={12}/></button></div>}
-        {!!datasets.length && <div className="chat-data-strip"><Database size={13}/><span>{selectedDataset ? '当前数据：' : `已导入 ${datasets.length} 份数据，最近：`}</span><a href={`/?view=chat&dataset=${(selectedDataset||datasets[0]).id}`} onClick={event=>{event.preventDefault();void selectForChat((selectedDataset||datasets[0]).id);}} title={(selectedDataset||datasets[0]).name}>{(selectedDataset||datasets[0]).name}</a></div>}
+        {!!datasets.length && <div className="chat-data-strip"><Database size={14}/><label>
+          <span>当前数据</span>
+          <select aria-label="当前数据" disabled={busy} value={selectedDataset?.id ?? ''} onChange={event => void selectForChat(event.target.value)}>
+            <option disabled value="">选择已导入的数据</option>
+            {datasets.map(data => <option key={data.id} value={data.id}>{data.name}</option>)}
+          </select></label>
+          {selectedDataset && <button type="button" className="text-link" disabled={busy} onClick={() => setManifest(selectedDataset)}>查看文件清单</button>}
+        </div>}
+        {manifest && <DatasetFiles key={manifest.id} dataset={manifest} onClose={() => setManifest(null)} onRemoved={clearRemovedDataset}/>}
+        {progress && <div className="data-import-progress"><progress aria-label="文件导入进度" value={progress.loadedBytes} max={Math.max(1, progress.totalBytes)}/>
+          <span role="status">{progress.completedFiles}/{progress.totalFiles} 个文件 · {formatBytes(progress.loadedBytes)} / {formatBytes(progress.totalBytes)}</span>
+          <button type="button" className="text-link" onClick={() => importAbort.current?.abort()}>取消导入</button></div>}
         <ChatFiles key={conversation.id} files={transcript.latest} runFiles={() => transcript.filesAtTurn()} conversationId={conversation.id} datasets={datasets} selectedDatasetId={selectedDataset?.id}/>
         <form className="chat-composer" onSubmit={event => { event.preventDefault(); void send(); }}>
           <textarea aria-label="分析要求" placeholder="描述你的数据或分析需求…" value={input} onChange={event => setInput(event.target.value)} maxLength={12000} disabled={loading} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }}/>
-          <div className="chat-compose-actions"><div><button type="button" className="icon-button" aria-label="导入数据文件" disabled={busy || loading} onClick={() => file.current?.click()}><Plus size={20}/></button><span aria-live="polite">{uploading ? '正在读取数据' : '可附加 CSV、TSV、XLSX（≤ 2 MB）'}</span></div>{busy && conversation.awaitingReply ? <button type="button" className="chat-send" aria-label="停止生成" onClick={() => abort.current?.abort()}><Square size={15}/></button> : <button type="submit" className="chat-send" aria-label="发送" disabled={busy || loading || !input.trim()}><ArrowUp size={19}/></button>}</div>
-        </form><p className="chat-footnote">{desktop ? '表格在本机检查，对话时模型会收到必要的数据预览。' : '表格在本站分析服务中处理，模型只接收必要的数据预览。'}Enter 发送，Shift + Enter 换行。</p>
+          <div className="chat-compose-actions"><div className="chat-import-actions">
+            <button type="button" aria-label="导入数据文件" disabled={busy || loading} onClick={() => file.current?.click()}><Plus size={16}/>文件</button>
+            <button type="button" aria-label="导入数据文件夹" disabled={busy || loading} onClick={() => directory.current?.click()}><FolderOpen size={16}/>文件夹</button>
+          </div>{busy && conversation.awaitingReply ? <button type="button" className="chat-send" aria-label="停止生成" onClick={() => abort.current?.abort()}><Square size={15}/></button> : <button type="submit" className="chat-send" aria-label="发送" disabled={busy || loading || !input.trim()}><ArrowUp size={19}/></button>}</div>
+        </form><p className="chat-footnote">{desktop ? '原始文件保存在本机。' : '文件保存在此浏览器，表格在当前设备检查。'}</p>
       </div>
-      <input ref={file} type="file" accept=".csv,.tsv,.xlsx" className="sr-only" aria-label="选择分析数据" onChange={event => { const selected = event.target.files?.[0]; if (selected) void upload(selected); event.target.value = ''; }}/>
+      <input ref={file} type="file" multiple hidden aria-label="选择分析数据" onChange={chooseFiles}/>
+      <input ref={directory} type="file" multiple {...{webkitdirectory: ''}} hidden aria-label="选择实验目录" onChange={chooseFiles}/>
       </section>
       {view==='tutorial'&&<Tutorial/>}
       {view==='genomes'&&<Suspense fallback={<p role="status" className="genome-loading">正在载入参考基因组…</p>}><ReferenceGenomes/></Suspense>}
@@ -364,7 +453,7 @@ export default function Chat() {
         {provider==='qwen'&&<label className="field"><span>业务空间 ID（可选）</span><input value={workspace} onChange={event=>setWorkspace(event.target.value)} placeholder="llm-…"/></label>}
         <p className="model-storage-note">{providers[provider].note}</p>
         <label className="remember-key"><input type="checkbox" checked={remember} onChange={event => setRemember(event.target.checked)}/>在{storageLocation}记住 API Key</label>
-        <p className="model-storage-note">{desktop ? '桌面应用直接连接所选模型平台。模型会收到对话和必要的数据预览，原始表格留在本机。勾选后，密钥保存在本机。关闭窗口会清除未勾选的密钥。' : '未勾选时，密钥仅保留在当前标签会话。密钥经本站 API 转发至所选官方平台，本站不持久保存密钥。模型接收对话与必要数据预览；表格在本站分析服务临时处理。'}</p>
+        <p className="model-storage-note">{desktop ? '桌面应用直接连接所选模型平台。模型会收到对话、所查询的文件清单和必要的数据预览，原始数据保存在本机。勾选后，密钥保存在本机。关闭窗口会清除未勾选的密钥。' : '未勾选时，密钥仅保留在当前标签会话。密钥经本站 API 转发至所选官方平台，本站不持久保存密钥。模型接收对话、所查询的文件清单和必要的数据预览。原始数据保存在此浏览器，表格在当前设备检查。'}</p>
         {error && <p className="model-error" role="alert">{error}</p>}
         <button className="button primary full-width" type="submit">保存设置</button>
       </form>

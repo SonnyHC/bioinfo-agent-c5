@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile, symlink, link, realpath } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile, symlink, link, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -76,6 +76,63 @@ test('rejects invalid script names and name collisions before launching', async 
 });
 
 const python = available.find(item => item.id === 'system-python');
+
+test('streams a nested 10x dataset and a multi-megabyte raw file into a real Python run', {skip:!python}, async t => {
+  const {runner,root} = await setup(t);
+  const conversationId = randomUUID();
+  const inputSession = await runner.beginInputs(conversationId);
+  const input = (path, size, offset, bytes) => runner.appendInput(inputSession,conversationId,{path,size,offset,bytes});
+  const matrix = Buffer.from('%%MatrixMarket matrix coordinate integer general\n1 1 1\n1 1 9\n');
+  const names = Buffer.from('ExampleGene\n');
+  await input('实验/filtered_feature_bc_matrix/matrix.mtx',matrix.length,0,matrix);
+  await input('实验/filtered_feature_bc_matrix/features.tsv',names.length,0,names);
+  await input('实验/empty.txt',0,0,Buffer.alloc(0));
+  const block = Buffer.alloc(1024 * 1024,41);
+  const size = block.length * 3;
+  for (let offset = 0; offset < size; offset += block.length) await input('实验/raw.bin',size,offset,block);
+  const content = [
+    'from pathlib import Path', 'p = Path("实验")', 'm = p / "filtered_feature_bc_matrix"',
+    'assert (m / "features.tsv").read_bytes() == b"ExampleGene\\n"',
+    'assert (m / "matrix.mtx").read_text().endswith("1 1 9\\n")', 'assert (p / "empty.txt").stat().st_size == 0',
+    'with (p / "raw.bin").open("rb") as f:',
+    '    blocks = list(sum(block) for block in iter(lambda: f.read(1024 * 1024), b""))',
+    'assert blocks == [41 * 1024 * 1024] * 3', '(m / "generated.txt").write_text("ok")',
+  ].join('\n');
+  const started = await runner.start({conversationId,environmentId:python.id,script:{name:'read.py',content},inputSession});
+  const run = await waitFor(runner,started.id,item => item.status !== 'running');
+  assert.equal(run.status,'completed',run.stderr);
+  assert.deepEqual(run.artifacts.map(f => f.name),['实验/filtered_feature_bc_matrix/generated.txt']);
+  assert.equal((await runner.readArtifact(run.id,run.artifacts[0].name)).toString(),'ok');
+  await assert.rejects(readFile(path.join(root,run.id,'work','实验','raw.bin')),{code:'ENOENT'});
+  assert.deepEqual(await readdir(root),[run.id]);
+});
+
+test('incomplete, cancelled, conflicting and out-of-order input transfers never launch a script', async t => {
+  const {runner,root} = await setup(t);
+  const c = randomUUID();
+  const spec = {conversationId:c,environmentId:'system-python',script:{name:'work.py',content:'print(1)'}};
+  const put = (s,p,size,offset,bytes) => runner.appendInput(s,c,{path:p,size,offset,bytes:Buffer.from(bytes)});
+  const s1 = await runner.beginInputs(c);
+  await put(s1,'raw/counts',3,0,'a');
+  await assert.rejects(runner.discardInputs(s1,randomUUID()), /本对话/);
+  if (python) await assert.rejects(runner.start({...spec,inputSession:s1}), /尚未写完/);
+  await assert.rejects(put(s1,'raw/counts',3,2,'b'), /顺序/);
+  const s2 = await runner.beginInputs(c);
+  await assert.rejects(put(s2,'../outside',1,0,'a'), /路径/);
+  const s3 = await runner.beginInputs(c);
+  await put(s3,'folder/nested',1,0,'a');
+  await assert.rejects(put(s3,'Folder/other',1,0,'a'), /重名/);
+  const s4 = await runner.beginInputs(c);
+  await put(s4,'raw/input',2,0,'a');
+  await runner.discardInputs(s4,c);
+  if (python) {
+    const s5 = await runner.beginInputs(c);
+    await put(s5,'WORK.py/data',1,0,'a');
+    await assert.rejects(runner.start({...spec,inputSession:s5}), /重名/);
+  }
+  assert.deepEqual(await readdir(root),[]);
+});
+
 test('records the real nonzero exit status and stderr', {skip:!python}, async t => {
   const {runner} = await setup(t);
   const start = await runner.start({conversationId:randomUUID(),environmentId:python.id,script:{name:'bad.py',content:'raise RuntimeError("example dependency error")'}});

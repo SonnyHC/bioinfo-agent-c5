@@ -1,14 +1,15 @@
 import { unzipSync } from 'fflate';
 import { list, read, save } from './storage';
-import type { Dataset, Plan, Run } from './types';
+import { importDatasets, listDatasetFiles, publicDataset, readDatasetFileChunks, type StoredDataset } from './data-import';
+import type { Plan, Run } from './types';
 
-type SavedDataset = Dataset & { file: Blob };
+export { importDatasets, iterateDatasetFiles, listDatasetFiles, readDatasetFileChunks } from './data-import';
+
 type SavedRun = Omit<Run, 'artifacts'> & { files: { name: string; blob: Blob }[] };
 type SavedPlan = Plan & { sourceSha256: string };
 const urls = new Map<string, string>();
 const types: Record<string, string> = { png: 'image/png', svg: 'image/svg+xml', pdf: 'application/pdf', zip: 'application/zip', json: 'application/json', csv: 'text/csv', py: 'text/plain', txt: 'text/plain' };
 
-function publicDataset({ file: _file, ...data }: SavedDataset): Dataset { return data; }
 function publicRun({ files, ...run }: SavedRun): Run {
   return { ...run, artifacts: files.map(file => {
     const key = `${run.id}/${file.name}`;
@@ -24,7 +25,7 @@ async function encoded(blob: Blob) {
   return btoa(binary);
 }
 
-async function analysis(action: string, dataset?: Pick<SavedDataset, 'name' | 'file'>, config?: unknown, signal?: AbortSignal) {
+async function analysis(action: string, dataset?: {name:string;file:Blob}, config?: unknown, signal?: AbortSignal) {
   const response = await fetch('/api/analysis', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action, ...(dataset ? { name: dataset.name, file: await encoded(dataset.file) } : {}), config }),
@@ -37,13 +38,23 @@ async function analysis(action: string, dataset?: Pick<SavedDataset, 'name' | 'f
   return response;
 }
 
-export async function importDataset(file: File, signal?: AbortSignal) {
-  if (!/\.(csv|tsv|xlsx)$/i.test(file.name)) throw new Error('请选择 CSV、TSV 或 XLSX 文件。');
-  if (!file.size || file.size > 2 * 1024 * 1024) throw new Error('请选择非空且不超过 2 MB 的文件。');
-  const initial = { id: crypto.randomUUID(), name: file.name, file, createdAt: new Date().toISOString() };
-  const profile = await (await analysis('inspect', initial, undefined, signal)).json();
-  signal?.throwIfAborted();
-  return publicDataset(await save('datasets', { ...profile, ...initial } as SavedDataset));
+export function importDataset(file: File, signal?: AbortSignal) {
+  return importDatasets([file], {signal});
+}
+
+// These legacy plot functions still accept only a small table in one request.
+async function plotTable(id: string) {
+  const record = await read<StoredDataset>('datasets', id);
+  const dataset = publicDataset(record);
+  if (dataset.kind === 'raw' || dataset.bytes > 2 * 1024 * 1024) {
+    throw new Error('请选择桌面端的 R 或 Python 脚本分析这份数据。');
+  }
+  if ('file' in record) return {...dataset, file:record.file};
+  const {files} = await listDatasetFiles(id, 0, 1);
+  if (!files.length) throw new Error('本地表格缺少文件。');
+  const chunks: BlobPart[] = [];
+  for await (const chunk of readDatasetFileChunks(id, files[0])) chunks.push(chunk);
+  return {...dataset, file:new Blob(chunks)};
 }
 
 const runLocks = new Set<string>();
@@ -53,7 +64,7 @@ async function runPlan(id: string, signal?: AbortSignal): Promise<Run> {
   try {
     const plan = await read<SavedPlan>('plans', id);
     if (plan.status !== 'approved') throw new Error('此方案尚未确认，无法运行。');
-    const dataset = await read<SavedDataset>('datasets', plan.datasetId);
+    const dataset = await plotTable(plan.datasetId);
     const record = { id: crypto.randomUUID(), planId: id, datasetId: dataset.id, createdAt: new Date().toISOString() };
     let result: SavedRun;
     try {
@@ -81,13 +92,13 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   let result: unknown;
   if (path === '/status') result = await (await analysis('status')).json();
   else if (path === '/datasets' && method === 'POST') {
-    const file = (init?.body as FormData).get('file');
-    if (!(file instanceof File)) throw new Error('请选择数据文件。');
-    result = await importDataset(file, init?.signal ?? undefined);
-  } else if (path === '/datasets') result = { datasets: (await list<SavedDataset>('datasets')).map(publicDataset) };
-  else if (/^\/datasets\/[^/]+$/.test(path)) result = publicDataset(await read<SavedDataset>('datasets', path.split('/')[2]));
+    const files = (init?.body as FormData).getAll('file');
+    if (!files.every((file): file is File => file instanceof File)) throw new Error('请选择数据文件。');
+    result = await importDatasets(files, {signal:init?.signal ?? undefined});
+  } else if (path === '/datasets') result = { datasets: (await list<StoredDataset>('datasets')).map(publicDataset) };
+  else if (/^\/datasets\/[^/]+$/.test(path)) result = publicDataset(await read<StoredDataset>('datasets', path.split('/')[2]));
   else if (path === '/plans' && method === 'POST') {
-    const dataset = await read<SavedDataset>('datasets', body.datasetId);
+    const dataset = await plotTable(body.datasetId);
     const config = Object.fromEntries(['chart', 'layout', 'x', 'y', 'group', 'valueColumns', 'missing', 'title', 'xLabel', 'yLabel'].filter(key => body[key] !== undefined).map(key => [key, body[key]]));
     const preview = await (await analysis('preview', dataset, config, init?.signal ?? undefined)).json();
     result = await save('plans', { ...config, ...preview, datasetId: dataset.id, sourceSha256: dataset.sha256,

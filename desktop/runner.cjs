@@ -8,10 +8,7 @@ const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const { discoverEnvironments, interpreterEnvironment } = require('./runner-environments.cjs');
 
-const validId = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
-const validName = value => typeof value === 'string' && !!value && Buffer.byteLength(value) <= 255 &&
-  !/[<>:"/\\|?*\u0000-\u001f\u007f]/u.test(value) && !/[. ]$/u.test(value) && !/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu.test(value);
-const nameKey = value => value.normalize('NFC').toLowerCase();
+const { validId, validName, nameKey, createInputSessions, releaseCopies } = require('./run-inputs.cjs');
 const logLimit = 64000;
 const earlierLog = '〔此处显示近期输出，完整日志可在输出文件中保存〕\n';
 
@@ -95,7 +92,14 @@ function createRunner(directory, discover = discoverEnvironments) {
     const root = await fs.realpath(directory);
     // A crash may leave a persisted in-progress marker from the previous instance.
     for (const item of await fs.readdir(root, {withFileTypes:true})) {
+      if (item.isDirectory() && item.name.startsWith('.inputs-') && validId(item.name.slice(8))) {
+        await fs.rm(path.join(root,item.name), {recursive:true,force:true});
+        continue;
+      }
       if (!item.isDirectory() || !validId(item.name)) continue;
+      try {
+        await releaseCopies(path.join(root,item.name));
+      } catch { /* Retry cleanup when the next instance starts. */ }
       try {
         const record = await readRecord(root,item.name);
         if (record.status === 'running') {
@@ -107,6 +111,8 @@ function createRunner(directory, discover = discoverEnvironments) {
     }
     return root;
   })();
+
+  const inputSessions = createInputSessions(initialization);
 
   function runDir(root,id) {
     if (!validId(id)) throw new Error('运行 ID 无效。');
@@ -143,9 +149,25 @@ function createRunner(directory, discover = discoverEnvironments) {
     const work = path.join(base,'work');
     await fs.mkdir(base,{mode:0o700});
     try {
-      await fs.mkdir(work,{mode:0o700});
+      if (request.inputSession !== undefined) {
+        const session = inputSessions.takeInputs(request.inputSession,request.conversationId);
+        try {
+          for (const key of entries.keys()) {
+            if (session.paths.has(key)) throw new Error('工作目录内文件重名：' + session.paths.get(key));
+          }
+          const names = [...session.files].map(key => session.paths.get(key));
+          await fs.writeFile(path.join(base,'input-files.json'),JSON.stringify(names),{flag:'wx',mode:0o600});
+          await fs.rename(session.work,work);
+          for (const key of session.files) entries.set(key, null);
+        } catch (error) {
+          await fs.rm(session.work,{recursive:true,force:true});
+          throw error;
+        }
+      } else await fs.mkdir(work,{mode:0o700});
       await fs.writeFile(path.join(base,'script.txt'),request.script.content,{flag:'wx',mode:0o600});
-      for (const {name,data} of entries.values()) await fs.writeFile(path.join(work,name),data,{flag:'wx',mode:0o600});
+      for (const entry of entries.values()) {
+        if (entry) await fs.writeFile(path.join(work,entry.name),entry.data,{flag:'wx',mode:0o600});
+      }
       await writeRecord(root,record);
       if (shuttingDown) throw new Error('应用正在关闭。');
     } catch (error) {
@@ -192,6 +214,8 @@ function createRunner(directory, discover = discoverEnvironments) {
           record.artifacts = await outputs(work,entries);
         }
         catch (error) { appendLog(record,'stderr','\n读取输出目录失败：' + error.message); }
+        try { await releaseCopies(base); }
+        catch (error) { appendLog(record,'stderr','\n清理运行输入失败：' + error.message); }
         record.status = status;
         try { await writeRecord(root,record); active.delete(record.id); }
         catch (error) { appendLog(record,'stderr','\n运行记录保存失败：' + error.message); }
@@ -264,9 +288,14 @@ function createRunner(directory, discover = discoverEnvironments) {
   async function close() {
     shuttingDown = true;
     await initialization;
-    await Promise.allSettled([...active.keys()].map(stop));
+    await Promise.allSettled([inputSessions.discardAll(), ...[...active.keys()].map(stop)]);
   }
-  return {listEnvironments,start,get,stop,list,readArtifact,copyArtifact,close};
+  async function beginInputs(conversationId) {
+    if (shuttingDown) throw new Error('应用正在关闭。');
+    return inputSessions.beginInputs(conversationId);
+  }
+  return {listEnvironments,start,get,stop,list,readArtifact,copyArtifact,close,
+    beginInputs,appendInput:inputSessions.appendInput,discardInputs:inputSessions.discardInputs,discardPending:inputSessions.discardAll};
 }
 
 module.exports = {createRunner};

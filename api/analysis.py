@@ -47,7 +47,7 @@ def analyze(body):
     try:
         encoded = body.get("file", "")
         if not isinstance(encoded, str) or len(encoded) > (MAX_FILE * 4 // 3 + 8):
-            raise DataError("文件超过 2 MB，请选择需要分析的表格。")
+            raise DataError("在线绘图接口每次接收不超过 2 MB 的表格。大文件可在桌面端用 R 或 Python 分析。")
         raw = base64.b64decode(encoded, validate=True)
     except (binascii.Error, ValueError) as exc:
         raise DataError("文件编码无效。") from exc
@@ -102,7 +102,7 @@ class handler(BaseHTTPRequestHandler):
                 return
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= MAX_REQUEST:
-                self.respond(413, "application/json", json_bytes({"error": "请求过大，请上传不超过 2 MB 的文件。"}))
+                self.respond(413, "application/json", json_bytes({"error": "在线绘图请求过大。可将原文件导入本机并运行 R 或 Python 分析。"}))
                 return
             body = json.loads(self.rfile.read(length))
             content_type, content = analyze(body)

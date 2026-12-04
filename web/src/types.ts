@@ -1,15 +1,41 @@
 export type ChartKind = 'box' | 'violin' | 'scatter' | 'histogram' | 'bar' | 'heatmap';
 export type DataRow = Record<string, string | number | null>;
 
-export interface Dataset {
+interface DatasetInfo {
   id: string;
   name: string;
+  createdAt: string;
+  bytes: number;
+  fileCount: number;
+  format: string;
+  warnings: string[];
+}
+
+export interface TableDataset extends DatasetInfo {
+  kind?: 'table';
   rows: number;
   columns: { name: string; type: 'number' | 'string'; missing: number }[];
   preview: DataRow[];
-  warnings: string[];
   sha256: string;
-  createdAt: string;
+}
+
+export interface RawDataset extends DatasetInfo {
+  kind: 'raw';
+}
+
+export type Dataset = TableDataset | RawDataset;
+
+export interface DatasetFile {
+  index: number;
+  path: string;
+  size: number;
+}
+
+export interface ImportProgress {
+  loadedBytes: number;
+  totalBytes: number;
+  completedFiles: number;
+  totalFiles: number;
 }
 
 export interface PlotConfig {

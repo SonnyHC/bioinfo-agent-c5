@@ -1,40 +1,68 @@
-'use strict';
+import { Inflate } from 'fflate';
+import { SaxesParser } from 'saxes';
 
-const path = require('node:path').posix;
-const { inflateRawSync, crc32 } = require('node:zlib');
-const { SaxesParser } = require('saxes');
+const crcTable = Uint32Array.from({ length: 256 }, (_, value) => {
+  for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ ((value & 1) ? 0xedb88320 : 0);
+  return value >>> 0;
+});
+
+function crc32(bytes) {
+  let crc = 0xffffffff;
+  for (const value of bytes) crc = (crc >>> 8) ^ crcTable[(crc ^ value) & 255];
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function inflateEntry(compressed, size) {
+  if (!compressed.length) invalid();
+  const output = new Uint8Array(size);
+  let written = 0;
+  const inflater = new Inflate(chunk => {
+    if (chunk.length > size - written) invalid();
+    output.set(chunk, written);
+    written += chunk.length;
+  });
+  for (let start = 0; start < compressed.length; start += 1024) {
+    const end = Math.min(start + 1024, compressed.length);
+    inflater.push(compressed.subarray(start, end), end === compressed.length);
+  }
+  if (written !== size) invalid();
+  return output;
+}
 
 const MAX_EXPANDED = 100 * 1024 * 1024;
 const DAY = 86_400_000;
 function invalid(message) { throw new Error(message || 'XLSX 文件结构无效。'); }
 
 // Index the central directory, then inflate only the XML parts the first sheet uses.
-// maxOutputLength independently enforces the declared size during decompression.
+// Limit each inflate operation to a small compressed chunk and stop at the declared size.
 function openArchive(raw) {
+  const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  const uint16 = offset => view.getUint16(offset, true);
+  const uint32 = offset => view.getUint32(offset, true);
   let end = raw.length - 22;
   while (end >= Math.max(0, raw.length - 65557)) {
-    if (raw.readUInt32LE(end) === 0x06054b50 && end + 22 + raw.readUInt16LE(end + 20) === raw.length) break;
+    if (uint32(end) === 0x06054b50 && end + 22 + uint16(end + 20) === raw.length) break;
     end--;
   }
-  if (end < Math.max(0, raw.length - 65557) || raw.readUInt32LE(end + 4) !== 0) invalid();
-  const count = raw.readUInt16LE(end + 10);
+  if (end < Math.max(0, raw.length - 65557) || uint32(end + 4) !== 0) invalid();
+  const count = uint16(end + 10);
   if (count > 2000) invalid('Excel 解压后内容过大，拒绝读取。');
-  const directory = raw.readUInt32LE(end + 16);
-  if (directory + raw.readUInt32LE(end + 12) !== end || count !== raw.readUInt16LE(end + 8)) invalid();
+  const directory = uint32(end + 16);
+  if (directory + uint32(end + 12) !== end || count !== uint16(end + 8)) invalid();
   const entries = new Map();
   let total = 0, cursor = directory;
   for (let i = 0; i < count; i++) {
-    if (cursor + 46 > end || raw.readUInt32LE(cursor) !== 0x02014b50) invalid();
-    const nameLength = raw.readUInt16LE(cursor + 28);
-    const next = cursor + 46 + nameLength + raw.readUInt16LE(cursor + 30) + raw.readUInt16LE(cursor + 32);
+    if (cursor + 46 > end || uint32(cursor) !== 0x02014b50) invalid();
+    const nameLength = uint16(cursor + 28);
+    const next = cursor + 46 + nameLength + uint16(cursor + 30) + uint16(cursor + 32);
     if (next > end) invalid();
-    const name = raw.toString('utf8', cursor + 46, cursor + 46 + nameLength);
-    const size = raw.readUInt32LE(cursor + 24);
+    const name = new TextDecoder().decode(raw.subarray(cursor + 46, cursor + 46 + nameLength));
+    const size = uint32(cursor + 24);
     total += size;
     if (total > MAX_EXPANDED) invalid('Excel 解压后内容过大，拒绝读取。');
     if (entries.has(name)) invalid();
-    entries.set(name, { size, compressed: raw.readUInt32LE(cursor + 20), method: raw.readUInt16LE(cursor + 10),
-      flags: raw.readUInt16LE(cursor + 8), crc: raw.readUInt32LE(cursor + 16), offset: raw.readUInt32LE(cursor + 42) });
+    entries.set(name, { size, compressed: uint32(cursor + 20), method: uint16(cursor + 10),
+      flags: uint16(cursor + 8), crc: uint32(cursor + 16), offset: uint32(cursor + 42) });
     cursor = next;
   }
   if (cursor !== end) invalid();
@@ -42,14 +70,14 @@ function openArchive(raw) {
     const entry = entries.get(name);
     if (!entry || entry.flags & 1) invalid();
     const offset = entry.offset;
-    if (offset + 30 > directory || raw.readUInt32LE(offset) !== 0x04034b50) invalid();
-    const data = offset + 30 + raw.readUInt16LE(offset + 26) + raw.readUInt16LE(offset + 28);
+    if (offset + 30 > directory || uint32(offset) !== 0x04034b50) invalid();
+    const data = offset + 30 + uint16(offset + 26) + uint16(offset + 28);
     if (data + entry.compressed > directory) invalid();
     const compressed = raw.subarray(data, data + entry.compressed);
     let bytes;
     try {
       if (entry.method === 0) bytes = compressed;
-      else if (entry.method === 8) bytes = inflateRawSync(compressed, { maxOutputLength: Math.max(1, entry.size) });
+      else if (entry.method === 8) bytes = inflateEntry(compressed, entry.size);
       else invalid();
     } catch { invalid('Excel 压缩数据无效或超出声明大小。'); }
     if (bytes.length !== entry.size || crc32(bytes) !== entry.crc) invalid('Excel 压缩数据校验失败。');
@@ -85,13 +113,20 @@ function attr(tag, key) { return tag.attributes[key]?.value; }
 
 function relations(read, part) {
   const rels = [];
-  const filename = part ? path.join(path.dirname(part), '_rels', path.basename(part) + '.rels') : '_rels/.rels';
+  const directory = part.slice(0, part.lastIndexOf('/') + 1);
+  const filename = part ? directory + '_rels/' + part.slice(directory.length) + '.rels' : '_rels/.rels';
   parseXml(read(filename), { open(name, tag, parent) {
     if (name !== 'Relationship' || parent !== 'Relationships' || attr(tag, 'TargetMode') === 'External') return;
     const target = attr(tag, 'Target') || '';
     if (!target || /^[A-Za-z][\w+.-]*:/.test(target) || target.startsWith('//') || target.includes('\\')) return;
-    const resolved = path.normalize(target.startsWith('/') ? target.slice(1) : path.join(path.dirname(part), target));
-    if (resolved.startsWith('../') || resolved === '..') return;
+    const components = [];
+    for (const segment of (target.startsWith('/') ? target : directory + target).split('/')) {
+      if (segment === '..') {
+        if (!components.length) return;
+        components.pop();
+      } else if (segment && segment !== '.') components.push(segment);
+    }
+    const resolved = components.join('/');
     rels.push({ id: attr(tag, 'Id'), type: attr(tag, 'Type')?.split('/').pop(), target: resolved });
     if (rels.length > 10_000) invalid('Excel 关联记录过多。');
   } });
@@ -196,7 +231,7 @@ function cellValue(cell, strings, styles, macEpoch) {
   return Number.isSafeInteger(number) ? number : BigInt(value).toString();
 }
 
-function readWorksheet(raw, warnings, add, maxRows, maxColumns) {
+export function readWorksheet(raw, warnings, add, maxRows, maxColumns) {
   const read = openArchive(raw);
   const workbook = relations(read, '').find(rel => rel.type === 'officeDocument')?.target;
   if (!workbook) invalid();
@@ -272,5 +307,3 @@ function readWorksheet(raw, warnings, add, maxRows, maxColumns) {
   });
   while (written < height) emit([]);
 }
-
-module.exports = { readWorksheet };

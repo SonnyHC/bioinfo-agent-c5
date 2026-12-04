@@ -22,12 +22,12 @@ export const skillCatalog: AnalysisSkill[] = [
   {
     id: 'reviewed-bio-plot', name: '基础科研绘图', category: '科研绘图', version: '1.1.0',
     description: '检查实验表格的真实字段，选择图型和分组，提供外部 R/Python 绘图代码。',
-    inputs: 'CSV / TSV / XLSX · 最大 2 MB', outputs: '字段与参数建议、外部绘图代码和复现步骤',
+    inputs: 'CSV / TSV / XLSX 实验表格', outputs: '字段与参数建议、外部绘图代码和复现步骤',
     limits: '本站不生成新图或运行代码；外部脚本须由用户执行和检查，不自动进行统计检验、差异分析或归一化。',
     tags: ['箱线图', '小提琴图', '散点图', '直方图', '柱状图', '热图'],
-    tools: ['bio_list_datasets', 'bio_inspect_dataset', 'bio_open_omics_resources'],
+    tools: ['bio_list_datasets', 'bio_inspect_dataset', 'bio_list_dataset_files', 'bio_open_omics_resources'],
     steps: [
-      '先列出已导入表格，再检查用户指定数据集。使用实际字段；有多份候选数据时请用户选择。没有数据时引导从 AI 对话导入文件或选择附件样例。',
+      '先列出数据集并检查用户指定的一份。原始文件可按页查看清单，并按实际相对路径编写读取脚本。使用实际字段；有多份候选数据时请用户选择。没有数据时引导从 AI 对话导入文件或选择附件样例。',
       '确认用户想比较分布、观察两变量关系还是展示矩阵。说明箱线图、小提琴图、散点图、直方图、柱状图或热图的适用条件，不把数值型样本编号当作测量值。',
       '确认长表或宽表、分组、单位、样本和技术重复的含义。指出外部脚本应映射的真实字段，字段含义不明时先询问。',
       '给出可复核的外部 R/Python 绘图代码，明确依赖、输入路径、字段映射和输出位置。缺失值默认报错；只有用户明确选择后才排除。不得擅自删除异常值、标准化或改变单位。',
@@ -41,9 +41,9 @@ export const skillCatalog: AnalysisSkill[] = [
     inputs: '已导入的 CSV / TSV / XLSX', outputs: '字段说明、缺失值概况与待确认问题',
     limits: '检查依据为工具返回的全表字段概况和前 10 行预览；不据此推算全表均值、异常值或重复样本数。',
     tags: ['缺失值', '字段类型', '长宽表', '数据预览'],
-    tools: ['bio_list_datasets', 'bio_inspect_dataset'],
+    tools: ['bio_list_datasets', 'bio_inspect_dataset', 'bio_list_dataset_files'],
     steps: [
-      '列出数据集并检查指定表格，读取 rows、columns、warnings 和 preview。不要让用户重复提供工具已有的信息。',
+      '列出数据集并检查指定表格。已解析的表格有 rows、columns、warnings 和 preview；原始数据改为查看清单并提供本机质量检查脚本。不要让用户重复提供工具已有的信息。',
       '按 columns 中的类型与 missing 数量报告字段和缺失情况，区分全表检查结果与仅在前 10 行预览中观察到的现象。',
       '识别可能的样本编号、分组和测量字段，清楚标记推断并请用户确认。混合数值与文本时引用实际警告。',
       '给出需要修正或确认的问题和对应建议。不得自动删行、填补、重命名或将技术重复当作独立样本；不报告工具未计算的描述统计。',
@@ -54,9 +54,9 @@ export const skillCatalog: AnalysisSkill[] = [
     id: 'matrix-heatmap', name: '表达矩阵热图', category: '科研绘图', version: '1.1.0',
     description: '核对矩阵的行标签、数值列和单位，提供外部热图代码与参数建议。',
     inputs: '表格形式的数值矩阵 · CSV / TSV / XLSX', outputs: '行列映射、外部热图代码与参数核对说明',
-    limits: '本站仅检查导入表格，不生成热图、不执行聚类或数据变换，也不读取 H5AD。代码需要在外部环境运行。',
+    limits: '工作台可预览已解析的表格并查看 H5AD 文件清单。表达矩阵提取、聚类和绘图需要运行 R / Python 脚本。',
     tags: ['表达矩阵', '热图', '基因', '样本'],
-    tools: ['bio_list_datasets', 'bio_inspect_dataset', 'bio_open_omics_resources'],
+    tools: ['bio_list_datasets', 'bio_inspect_dataset', 'bio_list_dataset_files', 'bio_open_omics_resources'],
     steps: [
       '检查表格，确认每行和每列代表的对象、数值的单位以及是否已做变换。不要把原始计数、TPM 和 Z-score 混称。',
       '由用户确认行标签和数值列。排除编号、批次等非测量字段；明确外部代码的行列映射，默认保留原行列顺序。',
@@ -71,7 +71,7 @@ export const skillCatalog: AnalysisSkill[] = [
     inputs: '含一列或两列测量值的表格', outputs: '外部直方图或散点图代码、后续分析建议',
     limits: '本站不执行绘图、相关系数、回归、正态性检验或 P 值计算；不根据少量预览推算全表分布。',
     tags: ['直方图', '散点图', '分布', '变量关系'],
-    tools: ['bio_list_datasets', 'bio_inspect_dataset', 'bio_open_omics_resources'],
+    tools: ['bio_list_datasets', 'bio_inspect_dataset', 'bio_list_dataset_files', 'bio_open_omics_resources'],
     steps: [
       '检查实际字段，确认测量值与单位。单变量分布建议直方图，两变量关系建议散点图，说明适用条件。',
       '核对外部脚本使用的数值列；散点图指定不同的 X、Y 字段，可以按用户确认的分组着色。不要使用样本编号制造变量关系。',
@@ -148,7 +148,7 @@ export const skillCatalog: AnalysisSkill[] = [
       outputs: '证据核对、分析建议、外部运行代码与复现资料入口',
       limits: '基于用户提供的样本设计、结果与日志整理分析方法。计算代码在外部 R / Python 环境执行，结果解读以实际输出为依据。',
       tags: definition.tags,
-      tools: ['bio_open_omics_resources', 'bio_list_datasets', 'bio_inspect_dataset'],
+      tools: ['bio_open_omics_resources', 'bio_list_datasets', 'bio_inspect_dataset', 'bio_list_dataset_files'],
       steps: [
         '核对用户已有信息；已导入结果表时检查真实字段和数据预览。可通过 bio_open_omics_resources 获取案例、教程与环境配置入口。',
         ...definition.steps,

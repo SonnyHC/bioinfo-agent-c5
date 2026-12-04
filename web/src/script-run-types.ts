@@ -26,10 +26,14 @@ export interface RunScriptRequest {
   script: { name: string; content: string };
   files?: { name: string; content: string }[];
   inputs?: { name: string; bytes: Uint8Array }[];
+  inputSession?: string;
 }
 
 export interface DesktopRunner {
   listEnvironments(): Promise<ScriptEnvironment[]>;
+  beginInputs(conversationId: string): Promise<string>;
+  appendInput(id: string, conversationId: string, part: {path: string; size: number; offset: number; bytes: Uint8Array}): Promise<void>;
+  discardInputs(id: string, conversationId: string): Promise<void>;
   start(request: RunScriptRequest): Promise<ScriptRun>;
   get(id: string): Promise<ScriptRun>;
   stop(id: string): Promise<ScriptRun>;

@@ -82,6 +82,12 @@ async function openWorkbench() {
   });
   const win = mainWindow;
   guardWindow(win, isWorkbench);
+  const clearTransfers = () => { void runner.discardPending().catch(() => {}); };
+  win.webContents.on('render-process-gone', clearTransfers);
+  win.webContents.on('did-start-navigation', details => {
+    if (details.isMainFrame && !details.isSameDocument) clearTransfers();
+  });
+  win.once('closed', clearTransfers);
   win.once('ready-to-show', () => win.show());
   win.on('closed', () => {
     mainWindow = undefined;
@@ -108,7 +114,7 @@ async function initialize() {
   });
   handleWorkbench('environment:install', id => installEnvironment(environmentDir, id));
   runner = createRunner(path.join(app.getPath('userData'), 'script-runs'));
-  for (const method of ['listEnvironments', 'start', 'get', 'stop', 'list', 'readArtifact']) {
+  for (const method of ['listEnvironments', 'beginInputs', 'appendInput', 'discardInputs', 'start', 'get', 'stop', 'list', 'readArtifact']) {
     handleWorkbench('runner:' + method, runner[method]);
   }
   handleWorkbench('runner:saveArtifact', async (id, name) => {
