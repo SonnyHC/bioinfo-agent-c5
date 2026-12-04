@@ -30,12 +30,14 @@ export default function ChatFiles({ files, runFiles, conversationId, datasets, s
   return <div className="chat-files" aria-label="本轮脚本文件">
     <div className="chat-file-list" aria-live="polite">
       {files.map(item => <button type="button" className="chat-file-row" key={item.name}
-        onClick={() => setSelected(item.name)} aria-haspopup="dialog">
+        onClick={() => setSelected(item.name)} aria-haspopup="dialog"
+        aria-label={`${item.name} · ${window.bioInfoBuddyDesktop?.runner && /\.(r|py)$/i.test(item.name) ? '查看代码与运行' : '查看代码'}`}>
         {item.state === 'running' ? <LoaderCircle className="spinning" size={16}/> : <FileCode2 size={16}/>}
         <span>{item.state === 'running' ? '正在编辑' : '已编辑'}</span>
         <strong title={item.name}>{item.name}</strong>
         <span className="chat-file-count added">+{item.added}</span>
         <span className="chat-file-count removed">−{item.removed}</span>
+        <span className="chat-file-action">{window.bioInfoBuddyDesktop?.runner && /\.(r|py)$/i.test(item.name) ? '查看代码与运行' : '查看代码'}</span>
         <ChevronRight size={15} aria-hidden="true"/>
       </button>)}
     </div>

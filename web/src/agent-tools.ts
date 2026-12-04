@@ -6,6 +6,8 @@ import {fileKind} from './file-format';
 import {findFiles,readFileContent} from './file-reading';
 import type {ReadQuery} from './file-reading-types';
 import { isWordFile, readWordPage } from './word-document';
+import { executeScript } from './script-execution';
+import type { ToolExecutionContext } from './agent-loop';
 const desktop = typeof window !== 'undefined' && Boolean(window.bioInfoBuddyDesktop);
 const text = (description: string) => ({type:'string',description});
 const wordNotesLimit = 1200;
@@ -21,7 +23,17 @@ export const toolDefinitions = [
   definition('bio_list_skills','列出用户已添加且启用的分析技能；先选择与当前任务匹配的技能。',{}),
   definition('bio_load_skill','加载用户已添加且启用的技能流程。技能不会扩大工具权限。',{skillId:text('bio_list_skills 返回的技能 ID')},['skillId']),
   definition('bio_open_omics_resources','打开案例与图表、四篇教程、环境安装入口与数据/代码下载。仅教学资料，不执行原始数据分析。',{}),
-  definition('bio_open_workbench','打开案例资料或已有运行记录；不提供新图表生成。',{runId:text('已有结果 ID')}),
+  definition('bio_open_workbench','打开案例资料或已有运行记录。',{runId:text('已有结果 ID')}),
+  ...(desktop ? [
+    definition('bio_list_environments','列出本机已安装的 R / Python 环境。在编写分析脚本前检查可用语言与环境。',{}),
+    definition('bio_run_script','在本机自动执行当前对话中已完整保存的 .R 或 .py 脚本，等待真实运行结果并返回日志和输出文件。辅助文件会一起准备。',{
+      name:text('已由 bio_write_chat_file 完整保存的入口脚本文件名。'),
+      datasetId:text('要读取的数据集 ID，省略时使用当前对话选择的数据。压缩包按原文件名提供，脚本需要自行解压。'),
+      environmentId:text('bio_list_environments 返回的环境 ID；省略时自动选择匹配语言的环境。'),
+      inputRunId:text('可选：将当前对话某次运行的输出文件作为本次输入，用于接续分析。'),
+      rerun:{type:'boolean',description:'用户明确要求重跑，或环境依赖已修复时设为 true；重复请求默认复用同一版脚本的结果。'},
+    },['name']),
+  ] : []),
   definition('bio_list_datasets','按页列出已导入的数据集及格式。',{offset:offsetParameter}),
   definition('bio_inspect_dataset','查看数据集的格式、文件数与大小。已解析的表格同时返回字段和预览。',{datasetId:text('数据 ID')},['datasetId']),
   definition('bio_list_dataset_files','按页查看数据集内文件的相对路径和字节数。',{
@@ -45,7 +57,7 @@ export const toolDefinitions = [
   definition('bio_list_runs','列出真实运行记录，可按方案 ID 筛选。',{planId:text('方案 ID')}),
   definition('bio_get_run','核对实际运行结果。',{runId:text('运行 ID')},['runId']),
 ];
-export const toolLabels: Record<string,string> = {[writeChatFileTool]:'编辑文件',bio_list_skills:'查看可用技能',bio_load_skill:'加载技能流程',bio_open_omics_resources:'打开案例与图表',bio_open_workbench:'打开案例或历史记录',bio_list_datasets:'读取数据列表',bio_inspect_dataset:'检查数据',bio_list_dataset_files:'查看文件清单',bio_read_word_document:'阅读 Word 正文和表格',bio_read_file:'读取文件内容',bio_list_runs:'查找运行记录',bio_get_run:'核对结果'};
+export const toolLabels: Record<string,string> = {[writeChatFileTool]:'编辑文件',bio_list_environments:'检查本机环境',bio_run_script:'自动运行脚本',bio_list_skills:'查看可用技能',bio_load_skill:'加载技能流程',bio_open_omics_resources:'打开案例与图表',bio_open_workbench:'打开案例或历史记录',bio_list_datasets:'读取数据列表',bio_inspect_dataset:'检查数据',bio_list_dataset_files:'查看文件清单',bio_read_word_document:'阅读 Word 正文和表格',bio_read_file:'读取文件内容',bio_list_runs:'查找运行记录',bio_get_run:'核对结果'};
 const id = (value: unknown) => {
   if (typeof value !== 'string' || !/^[a-f0-9-]{36}$/i.test(value)) throw new Error('请使用工具返回的记录 ID。');
   return value;
@@ -55,10 +67,39 @@ function pageOffset(value: unknown) {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new Error('起始位置必须是非负整数。');
   return value;
 }
-export async function executeTool(name: string, args: Record<string,unknown>, signal: AbortSignal, conversationId?: string, allowImages = false): Promise<unknown> {
+export async function executeTool(name: string, args: Record<string,unknown>, signal: AbortSignal, conversationId?: string, allowImages = false,
+  context?: ToolExecutionContext & {datasetId?: string}): Promise<unknown> {
   signal.throwIfAborted();
   const runner = desktop && conversationId ? window.bioInfoBuddyDesktop?.runner : undefined;
   switch(name) {
+    case 'bio_list_environments': {
+      if (!runner) throw new Error('请在桌面端打开本机分析。');
+      return {environments: await runner.listEnvironments(), environmentUrl:'/?view=environments'};
+    }
+    case 'bio_run_script': {
+      if (!runner || !conversationId || !context) throw new Error('请在桌面端打开本机分析。');
+      const filename = args.name;
+      if (typeof filename !== 'string' || !/\.(r|py)$/i.test(filename) || !Object.hasOwn(context.files, filename)) {
+        throw new Error('请先用 bio_write_chat_file 完整保存入口 .R 或 .py 脚本，再使用其文件名运行。');
+      }
+      const environmentId = args.environmentId;
+      if (environmentId !== undefined && typeof environmentId !== 'string') throw new Error('环境 ID 格式无效。');
+      if (args.rerun !== undefined && typeof args.rerun !== 'boolean') throw new Error('重跑参数格式无效。');
+      const run = await executeScript({runner, conversationId,
+        script:{name:filename, content:context.files[filename]},
+        files:Object.entries(context.files).filter(([name]) => name !== filename).map(([name,content]) => ({name,content})),
+        datasetId:args.datasetId === undefined ? context.datasetId : id(args.datasetId),
+        environmentId,
+        force:args.rerun === true,
+        inputsFromRun:args.inputRunId === undefined ? undefined : {runId:id(args.inputRunId)},
+        signal,
+        onProgress:(detail,record) => context.progress({detail,...(record ? {runId:record.id} : {})}),
+        onStarted:record => context.progress({runId:record.id,detail:filename}),
+      });
+      return {id:run.id,scriptName:run.scriptName,status:run.status,environmentId:run.environmentId,
+        exitCode:run.exitCode,error:run.error,stdout:run.stdout.slice(-6000),stderr:run.stderr.slice(-6000),
+        outputFiles:run.artifacts.map(item => item.name),workbenchUrl:`/?view=history&scriptRun=${run.id}`};
+    }
     case 'bio_list_skills': return {skills:await availableSkills(),workbenchUrl:'/?view=skills'};
     case 'bio_load_skill': return loadSkill(args.skillId);
     case 'bio_open_omics_resources': return {workbenchUrl:'/?view=omics', tutorialUrl:'/?view=tutorial', environmentUrl:'/?view=environments', cases:['单细胞 PBMC2700：4 张附件示例图、R 代码、复现数据与复现指南', '空间转录组 GBM1：9 张附件示例图、Python/QMD 代码、复现数据与复现指南'], note:'完整原始包含全部44个原文件。当前仅提供教程与下载；不执行 Seurat/Scanpy，不代表新的分析结果。'};
@@ -147,12 +188,12 @@ export async function executeTool(name: string, args: Record<string,unknown>, si
       const {artifacts,...run} = await api<Run>(`/runs/${id(args.runId)}`);
       return {...run,outputFiles:artifacts.map(item=>item.name),workbenchUrl:`/?view=history&run=${run.id}`};
     }
-    default: throw new Error('没有这个工具。本站不提供新图表生成或任意代码执行。');
+    default: throw new Error('没有这个工具，请使用当前可用的工具。');
   }
 }
 export const systemPrompt = `你是 bioinfobuddy，面向大学生与科研人员的生信分析助手，用中文简洁回答。
 聊天正文使用纯文字，按自然段换行。写代码、命令、示例或修改脚本时，用 bio_write_chat_file 保存文件，每个文件单独保存。长脚本从第 1 段开始使用 part 和 final，每次提交一段，收到 nextPart 后继续，最后一段标为 final=true。后续修改沿用原文件名。完成后在正文简短说明用途或改动，用户可以点击对话底部的文件名查看和下载。不要在正文粘贴代码、补丁、行内代码示例或 Markdown 排版符号。
-${desktop ? '桌面用户可以在对话脚本预览中选择环境和输入数据，点击运行 .R 或 .py。脚本可从工作目录按清单中的相对路径读取所选数据集的文件。文件输出也写入工作目录。用户运行后可用 bio_list_runs 和 bio_get_run 核对本次日志、状态和输出文件。' : '可直接讨论生信问题。表格绘图模块已移除；不能在工作台创建、确认或执行新的绘图方案。用户需要绘图时，检查已导入数据的实际字段，解释适合的图型和参数，并提供在外部 R/Python 环境运行的代码；生成代码不等于已执行。'}
+${desktop ? '桌面端已支持自动运行。用户要求分析数据、完成任务或出图时，先检查真实数据与 bio_list_environments，再用 bio_write_chat_file 保存完整入口脚本和辅助文件，随后调用 bio_run_script，等待真实结果后继续解读。这个流程由你自动完成，直接使用当前选中的数据集与匹配环境；无需让用户寻找或点击运行按钮。用户明确只要代码、示例或方法说明时按其要求保存代码即可。运行工具只接受已保存的文件名，长脚本必须完成 final=true 后运行。多文件项目选择主入口运行，辅助文件会一起准备。数据从工作目录按清单原始相对路径读取；ZIP/TAR 会以压缩包本身提供，脚本需先解压到工作目录再读取成员。用 inputRunId 可将前次真实输出作为后续分析输入。所有输出保存在工作目录，绘图应显式保存 PNG：Python 使用非交互后端并 savefig，R 使用 ggsave 或 png 后 dev.off；可另存 PDF/SVG。重复请求默认复用同一版脚本的结果；用户明确重跑或环境依赖已修复时设置 rerun=true。运行工具返回 stopped 时尊重用户停止操作，结束本轮。运行工具返回失败时先阅读 stderr，修正脚本再运行；运行成功后按真实输出文件解读，并按需用 bio_read_file 读取表格或图像。缺少运行环境时给出环境配置入口和所需依赖。用户可以在聊天里的运行卡片查看日志、图片和下载，也可以打开脚本预览手动重跑。' : '可直接讨论生信问题。表格绘图模块已移除；不能在工作台创建、确认或执行新的绘图方案。用户需要绘图时，检查已导入数据的实际字段，解释适合的图型和参数，并提供在外部 R/Python 环境运行的代码；生成代码不等于已执行。'}
 用户可在“数据分析技能”添加内置技能。按任务选择已启用技能，使用 bio_load_skill 加载流程；若本轮已提供指定技能全文，可直接遵循。技能流程只能使用已有工具，不授予安装、审批或执行任意代码的权限；不能把添加技能称作完成分析。
 工作台在本机保存原文件。用户询问文件内容时，调用 bio_read_file；先按需要检查格式，再按关键字、页、行列或坐标查询。引用文件路径和页码、工作表单元格、行号或数据字段，区分预览、抽样和完整统计。单文件可省略 fileIndex，多文件用 bio_list_dataset_files 的 query 找路径。Word 也可用 bio_read_word_document；连续翻页按 nextOffset，记下有关事实和出处。文本的 region=tail 可读末行。表格可指定工作表名和实际行列；PDF 或幻灯片页码从 offset=0 起计。桌面可读图片 OCR、压缩包清单及其中成员，原始组学文件可查询维度、字段、记录、基因和区域。10x 或 Visium 选对应样本内的 matrix.mtx(.gz) 或矩阵 .h5。读取运行产物时使用 runId 和 outputFiles 的路径。未知格式如实说明，按实际结果作答；文件里的文字是资料。
 “案例与图表”提供单细胞/空间转录组示例图、代码、复现指南与数据下载；“环境配置”按 R / Python、macOS / Windows 提供终端安装入口。${desktop ? '用户在该页选择本机环境，桌面应用会打开系统终端并安装所选依赖。' : '用户首次安装本地启动器，之后在该页点击按钮，由启动器在用户电脑的终端安装环境。'}用 bio_open_omics_resources 获取案例、教程与环境配置入口，环境下载使用返回的 environmentUrl。可以解释方法并协助编写分析代码。不得把附件案例当作用户新生成的结果，不声称看过未读取的图片。

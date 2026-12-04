@@ -14,6 +14,7 @@ import { skillPrompt } from './skill-library';
 
 import RunHistory from './RunHistory';
 import ChatFiles from './ChatFiles';
+import ScriptRunCard from './ScriptRunCard';
 import { chatTranscript, recoverToolCalls } from './chat-transcript';
 import V1ExamplePicker from './V1ExamplePicker';
 import Tutorial from './Tutorial';
@@ -244,7 +245,7 @@ export default function Chat() {
     try {
       await persist(current);
       await runAgent({
-        messages: current.messages, fileContents: transcript.fileContents, signal,
+        messages: current.messages, fileContents: transcript.fileContents, signal, maxToolRounds:desktop ? 32 : 6,
         request: async (messages, instruction) => {
           const workflows = await skillPrompt(current.skillId);
           const names = Object.keys(transcript.fileContents);
@@ -253,7 +254,7 @@ export default function Chat() {
           const datasetContext = current.datasetId ? `\n用户选择了数据集 ID ${current.datasetId}。` : '';
           return requestModel(activeSettings.current, [{role:'system',content:`${systemPrompt}\n${visionContext}\n${workflows}${fileContext}${datasetContext}`},...messages], toolDefinitions, signal, instruction);
         },
-        execute: (name, args) => executeTool(name, args, signal, conversation.id, Boolean(activeSettings.current.vision)),
+        execute: (name, args, context) => executeTool(name, args, signal, current.id, Boolean(activeSettings.current.vision), {...context,datasetId:current.datasetId}),
         changed: async (messages, event, awaiting) => {
           const events = event ? [...current.events.filter(item => item.id !== event.id), { ...event }] : current.events;
           current = { ...current, messages, events, awaitingReply: Boolean(awaiting) && !signal.aborted };
@@ -363,7 +364,7 @@ export default function Chat() {
           const parts = message.role === 'user' ? messageParts(message.content ?? '') : transcript.prose.get(index) ?? [];
           const calls = message.tool_calls?.filter(call => {
             const event = transcript.byId.get(call.id);
-            return event && event.state !== 'running' && (!event.file || event.state === 'error');
+            return event && (event.runId || (event.state !== 'running' && (!event.file || event.state === 'error')));
           }) ?? [];
           const archived = transcript.archived.get(index);
           return <Fragment key={index}>
@@ -372,7 +373,10 @@ export default function Chat() {
               <div>{parts.length > 0 && <MessageText parts={parts} onOpen={showRoute}/>}
                 {calls.map(call => {
                   const event = transcript.byId.get(call.id)!;
-                  return <div className="tool-step" key={call.id}>
+                  return event.runId && window.bioInfoBuddyDesktop?.runner ?
+                    <ScriptRunCard key={call.id} runner={window.bioInfoBuddyDesktop.runner} runId={event.runId} conversationId={conversation.id}
+                      onStopRequested={() => abort.current?.abort()}/> :
+                    <div className="tool-step" key={call.id}>
                     {event.state === 'done' ? <Check size={14}/> : <Settings2 size={14}/>}
                     <span>{toolLabels[call.function.name] || call.function.name}{event.detail && ` · ${event.detail}`}</span>
                     {event.url && safeAppLink(event.url) && <a href={safeAppLink(event.url)} onClick={e=>{e.preventDefault();showRoute(event.url!);}}>打开<ArrowUpRight size={12}/></a>}
@@ -384,7 +388,7 @@ export default function Chat() {
             {(waiting || notice) && <div className={`chat-message assistant chat-reply-status${notice?.state === 'error' ? ' failed' : ''}`} role={notice?.state === 'error' ? 'alert' : 'status'}>
               <Dna className="chat-avatar" size={22} aria-hidden="true"/>
               <span>{waiting && <LoaderCircle className="spinning" size={15} aria-hidden="true"/>}
-                {notice?.text ?? (runningTool ? `正在运行 · ${toolLabels[runningTool.name] || runningTool.name}` : message.pending ? '正在继续生成…' : '正在思考…')}
+                {notice?.text ?? (runningTool ? `${toolLabels[runningTool.name] || runningTool.name}${runningTool.detail ? ` · ${runningTool.detail}` : '…'}` : message.pending ? '正在继续生成…' : '正在思考…')}
                 {notice && !next && !busy && <button type="button" className="text-link" onClick={() => void send(true)}>继续生成</button>}
               </span>
             </div>}

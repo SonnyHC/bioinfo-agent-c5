@@ -14,7 +14,11 @@ export interface Message {
   finishReason?: string;
   pending?: 'text' | 'tools';
 }
-export interface ToolEvent { id: string; name: string; state: 'running' | 'done' | 'error'; detail?: string; url?: string; file?: ChatFileEdit }
+export interface ToolEvent { id: string; name: string; state: 'running' | 'done' | 'error'; detail?: string; url?: string; file?: ChatFileEdit; runId?: string }
+export interface ToolExecutionContext {
+  files: Readonly<Record<string, string>>;
+  progress: (update: { detail?: string; runId?: string }) => Promise<void>;
+}
 
 function parseArguments(call: ToolCall): Record<string, unknown> {
   const args = JSON.parse(call.function.arguments);
@@ -80,8 +84,9 @@ function appendSegment(previous: string, segment: string) {
 export async function runAgent(options: {
   messages: Message[];
   fileContents?: Readonly<Record<string, string>>;
+  maxToolRounds?: number;
   request: (messages: Message[], instruction?: string) => Promise<Message>;
-  execute: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+  execute: (name: string, args: Record<string, unknown>, context: ToolExecutionContext) => Promise<unknown>;
   changed: (messages: Message[], event?: ToolEvent, awaiting?: boolean) => Promise<void>;
   signal: AbortSignal;
 }) {
@@ -93,7 +98,8 @@ export async function runAgent(options: {
   let ordinaryToolRounds = 0;
   let stalled = 0;
   let lastSegment: string | undefined;
-  while (ordinaryToolRounds <= 6) {
+  const maxToolRounds = options.maxToolRounds ?? 6;
+  while (ordinaryToolRounds <= maxToolRounds) {
     options.signal.throwIfAborted();
     const last = messages.at(-1);
     const partial = last?.pending ? last : undefined;
@@ -122,7 +128,7 @@ export async function runAgent(options: {
       throw new Error('模型提前结束了回复，点击继续生成可重新请求。');
     }
     const requestedCalls = answer.tool_calls ?? [];
-    if(ordinaryToolRounds===6 && requestedCalls.length)break;
+    if(ordinaryToolRounds===maxToolRounds && requestedCalls.length)break;
     if (!Array.isArray(requestedCalls) || requestedCalls.length > 6 || requestedCalls.some(call => !call || typeof call.id !== 'string' || !call.id || !call.function || typeof call.function.arguments !== 'string')) throw new Error('模型工具调用格式无效，请重试。');
     if (!requestedCalls.length && drafts.size) {
       if (++stalled >= 2) throw new Error('脚本还有分段待写入，点击继续生成可从上一段接着写。');
@@ -178,7 +184,16 @@ export async function runAgent(options: {
           result = {name, nextPart:part + 1};
           event.detail = `${name} · 已暂存第 ${part} 段`;
         } else {
-          result = await options.execute(call.function.name, args);
+          if (call.function.name === 'bio_run_script' && drafts.size) {
+            throw new Error('这些文件还在分段写入，请先完成 final=true，再运行：' + [...drafts.keys()].join('、'));
+          }
+          result = await options.execute(call.function.name, args, {
+            files: Object.fromEntries(fileContents),
+            progress: async update => {
+              Object.assign(event, update);
+              await options.changed([...messages], {...event}, true);
+            },
+          });
           if (result && typeof result === 'object') {
             if ('imageDataUrl' in result && typeof result.imageDataUrl==='string') {
               imageDataUrl=result.imageDataUrl;
