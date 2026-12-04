@@ -20,6 +20,7 @@ function wireMessage(message: Message, compact = false): Message {
     return {...call, function:{...call.function, arguments:JSON.stringify({excerpt:excerpt(call.function.arguments, 1500)})}};
   });
   if (tool_call_id) value.tool_call_id = tool_call_id;
+  if(message.imageDataUrl) value.imageDataUrl=message.imageDataUrl;
   if (reasoning_content !== undefined) {
     value.reasoning_content = compact ? excerpt(reasoning_content, 2000) : reasoning_content;
     value.provider = provider;
@@ -42,6 +43,14 @@ export function modelRequestBody(settings: ModelSettings, messages: Message[], t
     turns[turns.length - 1].push(message);
   }
   const active = turns.pop() ?? [];
+  // Only the current visual tool batch needs pixels. Older messages retain the file/page reference.
+  const latestBatch = active.map(m=>m.role).lastIndexOf('assistant');
+  for (let i=0;i<active.length;i++) if(active[i].imageDataUrl && (i<latestBatch || !settings.vision)) {
+    const {imageDataUrl:_image,...plain}=active[i];active[i]=plain;
+  }
+  for (const turn of turns) for(let i=0;i<turn.length;i++) if(turn[i].imageDataUrl){
+    const {imageDataUrl:_image,...plain}=turn[i];turn[i]=plain;
+  }
   const question = active[0]?.role === 'user' ? [wireMessage(active.shift()!)] : [];
   const hint: Message[] = instruction ? [{role:'user', content:instruction}] : [];
   const fixed = [...system, ...question, ...hint];

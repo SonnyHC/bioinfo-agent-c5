@@ -1,5 +1,6 @@
 import { fileChunk, fileManifestPage, FILE_CHUNK_BYTES, read, saveDatasetFiles } from './storage';
 import { inspectLocalTable, localTablePreviewBytes } from './local-table';
+import { formatLabel } from './file-format';
 import type { Dataset, DatasetFile, ImportProgress, TableDataset } from './types';
 
 const MANIFEST_PAGE = 128;
@@ -7,7 +8,12 @@ type LegacyTable = Omit<TableDataset, 'format' | 'fileCount' | 'bytes'> & {file:
 export type StoredDataset = Dataset | LegacyTable;
 
 export function publicDataset(record: StoredDataset): Dataset {
-  if (!('file' in record)) return record;
+  if (!('file' in record)) {
+    if (record.kind === 'raw' && record.fileCount === 1 && record.format === '原始文件') {
+      return { ...record, format: formatLabel(record.name) ?? record.format };
+    }
+    return record;
+  }
   const { file, ...profile } = record;
   return { ...profile, kind:'table', bytes:file.size, fileCount:1, format: extension(profile.name ?? '') || '表格' };
 }
@@ -61,7 +67,7 @@ function formatFor(paths: string[]): string {
       spatial.add(parent(dir));
     }
     if (/(?:^|\/)[^/]+\.zarr\//.test(path) || /^(?:zarr\.json|\.zgroup)$/.test(name)) zarr = true;
-    labels.add(formats.find(([pattern]) => pattern.test(path))?.[1] || '原始文件');
+    labels.add(formats.find(([pattern]) => pattern.test(path))?.[1] || formatLabel(original) || '原始文件');
   }
   let completeMex = false;
   for (const [dir, parts] of mex) {
@@ -106,7 +112,7 @@ export async function importDatasets(files: readonly File[], options: {
       const profile = await inspectLocalTable(first);
       dataset = { ...base, ...profile, kind:'table', format:extension(first.name) };
     } catch (error) {
-      warnings.push(`已保留原文件。表格检查提示：${error instanceof Error ? error.message : String(error)}`);
+      warnings.push(`快速统计预览提示：${error instanceof Error ? error.message : String(error)} 可在文件清单按行列查看原值。`);
     }
   }
   signal?.throwIfAborted();

@@ -295,6 +295,11 @@ function createRunner(directory, discover = discoverEnvironments) {
     return inputSessions.beginInputs(conversationId);
   }
   return {listEnvironments,start,get,stop,list,readArtifact,copyArtifact,close,
+    async openChatArtifact(chat,id,name) {
+      if (!validId(chat) || (await readRecord(await initialization,id)).conversationId !== chat) throw Error('请从生成文件的对话读取结果。');
+      return openArtifact(id,name);
+    },
+    copyCachedInput:inputSessions.copyCachedInput,
     beginInputs,appendInput:inputSessions.appendInput,discardInputs:inputSessions.discardInputs,discardPending:inputSessions.discardAll};
 }
 

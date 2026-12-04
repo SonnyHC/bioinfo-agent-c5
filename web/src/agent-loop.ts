@@ -1,11 +1,13 @@
 import { safeAppLink } from './navigation';
 import { prepareFileWrite, writeChatFileTool, type ChatFileEdit, type FileDraft } from './chat-files';
+
 export interface ToolCall { id: string; type: 'function'; function: { name: string; arguments: string } }
 export interface Message {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string | null;
   tool_calls?: ToolCall[];
   tool_call_id?: string;
+  imageDataUrl?: string;
   reasoning_content?: string;
   provider?: string;
   model?: string;
@@ -86,11 +88,12 @@ export async function runAgent(options: {
   const messages = [...options.messages];
   const fileContents = new Map(Object.entries(options.fileContents ?? {}));
   const drafts = restoredDrafts(messages);
+  const readCursors = new Map<string, number | null>();
   const callIds = new Set(messages.flatMap(message => message.tool_calls?.map(call => call.id) ?? []));
   let ordinaryToolRounds = 0;
   let stalled = 0;
   let lastSegment: string | undefined;
-  while (ordinaryToolRounds < 6) {
+  while (ordinaryToolRounds <= 6) {
     options.signal.throwIfAborted();
     const last = messages.at(-1);
     const partial = last?.pending ? last : undefined;
@@ -119,6 +122,7 @@ export async function runAgent(options: {
       throw new Error('模型提前结束了回复，点击继续生成可重新请求。');
     }
     const requestedCalls = answer.tool_calls ?? [];
+    if(ordinaryToolRounds===6 && requestedCalls.length)break;
     if (!Array.isArray(requestedCalls) || requestedCalls.length > 6 || requestedCalls.some(call => !call || typeof call.id !== 'string' || !call.id || !call.function || typeof call.function.arguments !== 'string')) throw new Error('模型工具调用格式无效，请重试。');
     if (!requestedCalls.length && drafts.size) {
       if (++stalled >= 2) throw new Error('脚本还有分段待写入，点击继续生成可从上一段接着写。');
@@ -144,6 +148,7 @@ export async function runAgent(options: {
     for (const call of calls) {
       const event: ToolEvent = { id: call.id, name: call.function.name, state: 'running' };
       let result: unknown;
+      let imageDataUrl: string | undefined;
       let args: Record<string, unknown> = {};
       let write: ReturnType<typeof prepareFileWrite> | undefined;
       let argumentError: unknown;
@@ -174,6 +179,26 @@ export async function runAgent(options: {
           event.detail = `${name} · 已暂存第 ${part} 段`;
         } else {
           result = await options.execute(call.function.name, args);
+          if (result && typeof result === 'object') {
+            if ('imageDataUrl' in result && typeof result.imageDataUrl==='string') {
+              imageDataUrl=result.imageDataUrl;
+              const {imageDataUrl:_image,...rest}=result;
+              result=rest;
+            }
+            const page=result as {nextOffset?:number|null;location?:string;path?:string;fileIndex?:number};
+            if (['bio_read_word_document','bio_read_file','bio_list_dataset_files','bio_list_datasets'].includes(call.function.name) && 'nextOffset' in page) {
+              const {offset=0,readingNotes:_notes,...query}=args;
+              const key=JSON.stringify([call.function.name,Object.entries(query).sort(([a],[b])=>a.localeCompare(b))]);
+              const expected=readCursors.get(key);
+              if(typeof offset==='number' && (expected===undefined || expected===offset) &&
+                (page.nextOffset===null || (typeof page.nextOffset==='number' && page.nextOffset>offset))){
+                // Different files, row selections, or real advancing cursors are work even when each result is a single page.
+                if(expected===undefined || (expected===offset && offset>0))chunkAdvanced=true;
+                readCursors.set(key,page.nextOffset??null);
+              }
+              event.detail=page.location || page.path;
+            }
+          }
         }
         event.state = 'done';
         if (result && typeof result === 'object' && 'workbenchUrl' in result && typeof result.workbenchUrl === 'string') event.url = safeAppLink(result.workbenchUrl);
@@ -182,7 +207,7 @@ export async function runAgent(options: {
         event.detail = options.signal.aborted ? '已停止' : error instanceof Error ? error.message : '工具执行失败。';
         result = { error: event.detail };
       }
-      messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
+      messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result), ...(imageDataUrl?{imageDataUrl}:{}) });
       await options.changed([...messages], event, true);
     }
     if (!chunkAdvanced) ordinaryToolRounds++;

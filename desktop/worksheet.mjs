@@ -1,33 +1,5 @@
-import { Inflate } from 'fflate';
+import { createZipDecoder } from './office-inflate.mjs';
 import { SaxesParser } from 'saxes';
-
-const crcTable = Uint32Array.from({ length: 256 }, (_, value) => {
-  for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ ((value & 1) ? 0xedb88320 : 0);
-  return value >>> 0;
-});
-
-function crc32(bytes) {
-  let crc = 0xffffffff;
-  for (const value of bytes) crc = (crc >>> 8) ^ crcTable[(crc ^ value) & 255];
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function inflateEntry(compressed, size) {
-  if (!compressed.length) invalid();
-  const output = new Uint8Array(size);
-  let written = 0;
-  const inflater = new Inflate(chunk => {
-    if (chunk.length > size - written) invalid();
-    output.set(chunk, written);
-    written += chunk.length;
-  });
-  for (let start = 0; start < compressed.length; start += 1024) {
-    const end = Math.min(start + 1024, compressed.length);
-    inflater.push(compressed.subarray(start, end), end === compressed.length);
-  }
-  if (written !== size) invalid();
-  return output;
-}
 
 const MAX_EXPANDED = 100 * 1024 * 1024;
 const DAY = 86_400_000;
@@ -74,13 +46,15 @@ function openArchive(raw) {
     const data = offset + 30 + uint16(offset + 26) + uint16(offset + 28);
     if (data + entry.compressed > directory) invalid();
     const compressed = raw.subarray(data, data + entry.compressed);
-    let bytes;
+    const bytes = new Uint8Array(entry.size);
+    let written = 0;
     try {
-      if (entry.method === 0) bytes = compressed;
-      else if (entry.method === 8) bytes = inflateEntry(compressed, entry.size);
-      else invalid();
+      const decoder = createZipDecoder(entry, chunk => {
+        bytes.set(chunk, written);
+        written += chunk.length;
+      });
+      decoder.push(compressed, true);
     } catch { invalid('Excel 压缩数据无效或超出声明大小。'); }
-    if (bytes.length !== entry.size || crc32(bytes) !== entry.crc) invalid('Excel 压缩数据校验失败。');
     return bytes;
   };
 }

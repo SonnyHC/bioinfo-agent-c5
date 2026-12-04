@@ -1,6 +1,6 @@
 {
   "name": "bioinfobuddy",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "description": "通过国内模型 API 进行生信对话与网页科研绘图",
@@ -13,7 +13,7 @@
     "build": "vite build --config web/vite.config.ts",
     "build:desktop-web": "vite build --config web/vite.config.ts --mode desktop",
     "package:desktop": "python3 scripts/package-desktop.py",
-    "test:desktop": "node --test tests/desktop-*.test.mjs",
+    "test:desktop": "node --test tests/desktop-*.test.mjs tests/bio-reader.test.mjs tests/media-reader.test.mjs",
     "start": "node scripts/web-dev.mjs --production",
     "dev:cloud": "node scripts/web-dev.mjs --analysis",
     "start:cloud": "node scripts/web-dev.mjs --analysis --production",
@@ -27,12 +27,14 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p web/tsconfig.json",
     "dev:legacy": "tsx watch src/server.ts",
     "build:legacy": "tsc -p tsconfig.json",
-    "test:cloud": "node --import tsx --test tests/cloud.test.ts tests/chat-text.test.ts tests/chat-transcript.test.ts tests/model-api.test.ts tests/reference-genomes.test.ts tests/skills.test.ts tests/omics.test.ts tests/v1-examples.test.ts tests/guide-markdown.test.ts tests/tutorial-content.test.ts tests/data-import.test.ts",
+    "test:cloud": "node --import tsx --test tests/cloud.test.ts tests/chat-text.test.ts tests/chat-transcript.test.ts tests/model-api.test.ts tests/reference-genomes.test.ts tests/skills.test.ts tests/omics.test.ts tests/v1-examples.test.ts tests/guide-markdown.test.ts tests/tutorial-content.test.ts tests/data-import.test.ts tests/word-docx.test.ts tests/word-legacy.test.ts tests/word-agent.test.ts tests/reader-common.test.ts tests/file-reading.test.ts",
     "test:launcher": "node --import tsx --test tests/environment-launcher.test.ts",
     "build:launcher:macos": "python3 native/environment-launcher/macos/build.py",
     "build:launcher:windows": "python3 native/environment-launcher/windows/build.py"
   },
   "dependencies": {
+    "@mdgate/containers": "0.6.26",
+    "@mdgate/doc": "0.6.26",
     "archiver": "7.0.1",
     "diff": "9.0.0",
     "express": "5.1.0",
@@ -44,6 +46,7 @@
     "react-dom": "19.2.0",
     "saxes": "6.0.0",
     "three": "0.187.0",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "zod": "4.6.7"
   },
   "devDependencies": {

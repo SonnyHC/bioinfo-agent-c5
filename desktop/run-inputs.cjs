@@ -7,11 +7,13 @@ const { randomUUID } = require('node:crypto');
 const validId = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
 const validName = value => typeof value === 'string' && !!value && Buffer.byteLength(value) <= 255 &&
   !/[<>:"/\\|?*\u0000-\u001f\u007f]/u.test(value) && !/[. ]$/u.test(value) && !/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu.test(value);
+const validInputName = part => process.platform === 'win32' ? validName(part) :
+  typeof part === 'string' && part.length > 0 && part!=='.' && part!=='..' && !/[\\/\x00]/.test(part) && Buffer.byteLength(part)<=255;
 const nameKey = value => value.normalize('NFC').toLowerCase();
 
 function registerFile(session, relative) {
   const parts = typeof relative === 'string' ? relative.split('/') : [];
-  if (!parts.length || !parts.every(validName)) throw new Error('输入文件路径无效。');
+  if (!parts.length || !parts.every(validInputName)) throw new Error('输入文件路径无效。');
   let prefix = '';
   for (const part of parts) {
     prefix = prefix ? prefix + '/' + part : part;
@@ -99,7 +101,22 @@ function createInputSessions(rootPromise) {
     generation++;
     await Promise.all([...pending].map(([id, session]) => discardInputs(id, session.conversationId)));
   }
-  return { beginInputs, appendInput, takeInputs, discardInputs, discardAll };
+  async function copyCachedInput(id, chat, relative, source) {
+    const session = sessionFor(id, chat);
+    if (session.operation || session.current) throw Error('输入文件仍在准备。');
+    registerFile(session, relative);
+    const dest = path.join(session.work, relative);
+    session.operation = (async () => {
+      await fs.mkdir(path.dirname(dest), {recursive:true, mode:0o700});
+      // A clone-on-write copy isolates script edits from the persistent reader cache.
+      const {COPYFILE_EXCL, COPYFILE_FICLONE} = require('node:fs').constants;
+      await fs.copyFile(source, dest, COPYFILE_EXCL | COPYFILE_FICLONE);
+    })();
+    try { await session.operation; }
+    catch (e) { pending.delete(id); await fs.rm(session.work,{recursive:true,force:true}); throw e; }
+    finally { session.operation=null; }
+  }
+  return { beginInputs, appendInput, copyCachedInput, takeInputs, discardInputs, discardAll };
 }
 
 // Data already lives in the library. Keep scripts, artifacts and logs in history,
@@ -111,7 +128,7 @@ async function releaseCopies(base) {
   catch (error) { if (error.code === 'ENOENT') return; throw error; }
   const work = path.join(base, 'work');
   for (const name of names) {
-    if (typeof name !== 'string' || !name.split('/').every(validName)) throw new Error('输入文件路径无效。');
+    if (typeof name !== 'string' || !name.split('/').every(validInputName)) throw new Error('输入文件路径无效。');
     const filename = path.join(work, name);
     try {
       if (await fs.realpath(path.dirname(filename)) === path.dirname(filename)) await fs.unlink(filename);

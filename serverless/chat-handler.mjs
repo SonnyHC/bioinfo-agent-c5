@@ -16,17 +16,29 @@ export async function chatRequest(body, fetcher = fetch) {
   if (typeof model !== 'string' || !/^[a-zA-Z0-9_.:-]{1,100}$/.test(model) || !Array.isArray(messages) || !messages.length || messages.length > 100) {
     return { status: 400, data: { error: '模型或对话内容无效，请新建对话后重试。' } };
   }
-  if (tools !== undefined && (!Array.isArray(tools) || tools.length > 10)) {
+  if (tools !== undefined && (!Array.isArray(tools) || tools.some(t=>t?.type!=='function' || !/^[A-Za-z0-9_-]{1,64}$/.test(t.function?.name || '')) || new Set(tools.map(t=>t.function.name)).size!==tools.length)) {
     return { status: 400, data: { error: '工具配置无效。' } };
   }
   if (messages.some(message => !message || typeof message !== 'object' || !['system','user','assistant','tool'].includes(message.role) || !(message.content === null || typeof message.content === 'string'))) return {status:400,data:{error:'对话消息格式无效。'}};
   try {
     // Provider-specific reasoning metadata must not leak into another API's schema.
-    const transcript = messages.map(message => {
-      const {role, content, tool_calls, tool_call_id, reasoning_content} = message;
-      return {role,content,...(tool_calls ? {tool_calls} : {}),...(tool_call_id ? {tool_call_id} : {}),
-        ...(config.reasoning && reasoning_content !== undefined && message.provider === provider && message.model === model ? {reasoning_content} : {})};
-    });
+    const transcript = [];
+    let images=[];
+    const flushImages=()=>{
+      if(images.length)transcript.push({role:'user',content:[{type:'text',text:'这些缩略图来自本轮查询的本地文件，请结合读取工具的文件及页码作答。'},...images]});
+      images=[];
+    };
+    for(const message of messages){
+      const {role, content, tool_calls, tool_call_id, reasoning_content,imageDataUrl} = message;
+      if(role!=='tool')flushImages();
+      if(imageDataUrl!==undefined){
+        if(role!=='tool' || typeof imageDataUrl!=='string' || !/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/u.test(imageDataUrl)) return {status:400,data:{error:'图像缩略图格式无效。'}};
+        images.push({type:'image_url',image_url:{url:imageDataUrl}});
+      }
+      transcript.push({role,content,...(tool_calls ? {tool_calls} : {}),...(tool_call_id ? {tool_call_id} : {}),
+        ...(config.reasoning && reasoning_content !== undefined && message.provider === provider && message.model === model ? {reasoning_content} : {})});
+    }
+    flushImages();
     const response = await fetcher(endpoint, {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },

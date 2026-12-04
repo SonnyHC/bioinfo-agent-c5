@@ -18,6 +18,7 @@ jobs:
           python-version: '3.12'
       - run: npm ci --ignore-scripts
       - run: npm run setup:python
+      - run: .venv/bin/python -m pip install -r python/file-reader-requirements.txt
       - run: npm run typecheck
       - run: npm run build
       - run: npm run test:cloud

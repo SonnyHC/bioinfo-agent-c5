@@ -15,6 +15,7 @@ protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: {
 
 let mainWindow;
 let runner;
+let fileReader;
 let closing = false;
 const previews = new Set();
 const isolated = { nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, webviewTag: false };
@@ -82,7 +83,7 @@ async function openWorkbench() {
   });
   const win = mainWindow;
   guardWindow(win, isWorkbench);
-  const clearTransfers = () => { void runner.discardPending().catch(() => {}); };
+  const clearTransfers = () => { void runner.discardPending().catch(() => {}); void fileReader?.reset().catch(() => {}); };
   win.webContents.on('render-process-gone', clearTransfers);
   win.webContents.on('did-start-navigation', details => {
     if (details.isMainFrame && !details.isSameDocument) clearTransfers();
@@ -114,6 +115,10 @@ async function initialize() {
   });
   handleWorkbench('environment:install', id => installEnvironment(environmentDir, id));
   runner = createRunner(path.join(app.getPath('userData'), 'script-runs'));
+  fileReader = require('./file-reader.cjs').createFileReader(path.join(app.getPath('userData'),'file-read-cache'),runner);
+  for (const method of ['begin','append','finish','discard','query','member','memberRange','cancel','remove','artifactRange','copyInput']) {
+    handleWorkbench('reader:' + method,fileReader[method]);
+  }
   for (const method of ['listEnvironments', 'beginInputs', 'appendInput', 'discardInputs', 'start', 'get', 'stop', 'list', 'readArtifact']) {
     handleWorkbench('runner:' + method, runner[method]);
   }
@@ -142,7 +147,7 @@ else {
     event.preventDefault();
     const current = runner;
     closing = true;
-    void current.close().finally(() => app.quit());
+    void Promise.allSettled([current.close(),fileReader?.reset()]).finally(() => app.quit());
   });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
   app.whenReady().then(initialize).catch(() => {

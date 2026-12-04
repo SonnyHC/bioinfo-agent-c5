@@ -149,3 +149,30 @@ test('the web gateway decodes UTF-8 only after joining request chunks',async()=>
     assert.equal(status,200); assert.equal(JSON.parse(response).message.content,'ok');
   } finally {globalThis.fetch=originalFetch;}
 });
+
+test('the proxy accepts the complete tool list including local Word reading', async () => {
+  const {toolDefinitions} = await import('../web/src/agent-tools.ts');
+  const result = await chatRequest({...base, provider:'deepseek', model:'deepseek-chat', tools:toolDefinitions}, async (_url:string, init:RequestInit) => {
+    const {tools} = JSON.parse(String(init.body));
+    assert.deepEqual(tools, toolDefinitions);
+    assert(tools.some((tool:{function:{name:string}}) => tool.function.name === 'bio_read_word_document'));
+    return answer();
+  });
+  assert.equal(result.status, 200);
+});
+
+test('a visual file result reaches the provider after all tool replies and stays out of later questions', async () => {
+  const imageDataUrl='data:image/png;base64,aGVsbG8=';
+  const calls=['f1','f2'].map(id=>({id,type:'function' as const,function:{name:'bio_read_file',arguments:'{}'}}));
+  const msgs:Message[]=[{role:'user',content:'看图'},{role:'assistant',content:null,tool_calls:calls},
+    {role:'tool',tool_call_id:'f1',content:'图像来源',imageDataUrl},{role:'tool',tool_call_id:'f2',content:'第二份结果'}];
+  const settings={key:'test-key-only',provider:'qwen' as const,model:'demo',workspace:'',remember:false,vision:true};
+  const body=modelRequestBody(settings,msgs,[]);
+  const result=await chatRequest(body,async (_url:string,init:RequestInit)=>{
+    const {messages}=JSON.parse(String(init.body));assert.deepEqual(messages.map((m:{role:string})=>m.role),['user','assistant','tool','tool','user']);
+    assert.equal(messages.at(-1).content[1].image_url.url,imageDataUrl);return answer();
+  });
+  assert.equal(result.status,200);
+  assert(!JSON.stringify(modelRequestBody({...settings,vision:false},msgs,[])).includes('image/png'));
+  assert(!JSON.stringify(modelRequestBody(settings,[...msgs,{role:'user',content:'新问题'}],[])).includes('image/png'));
+});

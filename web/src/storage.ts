@@ -4,19 +4,27 @@ import type { Dataset, DatasetFile, ImportProgress } from './types';
 const DATABASE = 'bioinfobuddy-browser-v1';
 const STORES = ['datasets', 'plans', 'runs', 'chats', 'skills'] as const;
 export type Store = typeof STORES[number];
-type FileStore = 'datasetFiles' | 'datasetChunks';
+type FileStore = 'datasetFiles' | 'datasetChunks' | 'fileIndexes' | 'chatList';
 export const FILE_CHUNK_BYTES = 1024 * 1024;
 let opening: Promise<IDBDatabase> | undefined;
 
 function database() {
   opening ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(DATABASE, 3);
+    const request = indexedDB.open(DATABASE, 4);
     let blocked = false;
     request.onupgradeneeded = () => {
       for (const name of STORES) {
         if (!request.result.objectStoreNames.contains(name)) request.result.createObjectStore(name, { keyPath: 'id' });
       }
-      for (const name of ['datasetFiles','datasetChunks']) {
+      if (!request.result.objectStoreNames.contains('chatList')) {
+        const summaries = request.result.createObjectStore('chatList',{keyPath:'id'});
+        const cursor = request.transaction!.objectStore('chats').openCursor();
+        cursor.onsuccess = () => {
+          const item = cursor.result;
+          if (item) { const {id,title,createdAt} = item.value; summaries.put({id,title,createdAt}); item.continue(); }
+        };
+      }
+      for (const name of ['datasetFiles','datasetChunks','fileIndexes']) {
         if (!request.result.objectStoreNames.contains(name)) request.result.createObjectStore(name);
       }
     };
@@ -52,7 +60,16 @@ async function operation<T>(store: Store | FileStore, mode: IDBTransactionMode, 
 }
 
 export async function save<T extends { id: string }>(store: Store, value: T): Promise<T> {
-  await operation(store, 'readwrite', table => table.put(value));
+  if (store === 'chats') {
+    const db = await database();
+    await new Promise<void>((resolve,reject) => {
+      const tx=db.transaction(['chats','chatList'],'readwrite');
+      const chat=value as T & {title?:string; createdAt?:string};
+      tx.objectStore('chats').put(chat);
+      tx.objectStore('chatList').put({id:chat.id,title:chat.title,createdAt:chat.createdAt});
+      tx.oncomplete=()=>resolve(); tx.onabort=()=>reject(tx.error);
+    });
+  } else await operation(store, 'readwrite', table => table.put(value));
   return value;
 }
 export async function read<T>(store: Store, id: string): Promise<T> {
@@ -60,7 +77,7 @@ export async function read<T>(store: Store, id: string): Promise<T> {
   if (!value) throw new Error('此浏览器中找不到这条记录。');
   return value;
 }
-export async function list<T extends { createdAt: string }>(store: Store): Promise<T[]> {
+export async function list<T extends { createdAt: string }>(store: Store | 'chatList'): Promise<T[]> {
   const values = await operation<T[]>(store, 'readonly', table => table.getAll());
   return values.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
@@ -69,16 +86,19 @@ export async function remove(store: Store, id: string): Promise<void> {
   if (store === 'datasets') {
     const db = await database();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(['datasets', 'datasetFiles', 'datasetChunks'], 'readwrite');
+      const tx = db.transaction(['datasets', 'datasetFiles', 'datasetChunks', 'fileIndexes'], 'readwrite');
       tx.objectStore('datasets').delete(id);
       const children = IDBKeyRange.bound([id], [id, []]);
+      tx.objectStore('fileIndexes').delete(children);
       tx.objectStore('datasetFiles').delete(children);
       tx.objectStore('datasetChunks').delete(children);
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(tx.error || new Error('数据删除失败。'));
     });
+    await (typeof window === 'undefined' ? undefined : window.bioInfoBuddyDesktop?.reader?.remove(id));
     return;
   }
+  if(store==='chats') await operation('chatList','readwrite',table=>table.delete(id));
   await operation(store, 'readwrite', table => table.delete(id));
 }
 
@@ -174,4 +194,11 @@ export async function updateAll<T extends { id: string }>(store: Store, update: 
       ? '浏览器存储空间不足，请导出结果并清理不需要的网站数据。' : '本地保存失败，请检查浏览器存储设置。'));
     transaction.onerror = () => { /* onabort owns rejection */ };
   });
+}
+
+export async function getFileIndex<T>(id:string,key:string):Promise<T | undefined> {
+  return operation('fileIndexes','readonly',store=>store.get([id,key]));
+}
+export async function putFileIndex(id:string,key:string,value:unknown) {
+  await operation('fileIndexes','readwrite',store=>store.put(value,[id,key]));
 }

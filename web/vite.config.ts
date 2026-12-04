@@ -15,6 +15,7 @@ const desktopPage = fileURLToPath(new URL('./desktop.html', import.meta.url));
 
 export default defineConfig(({ mode }) => ({
   root: 'web',
+  worker: {format: 'es'},
   base: '/',
   publicDir: mode === 'desktop' ? false : 'public',
   plugins: [{

@@ -3,6 +3,7 @@ import { Download, Play, RefreshCw, Square } from 'lucide-react';
 import type { FileRow } from './chat-transcript';
 import type { DesktopRunner, ScriptEnvironment, ScriptRun } from './script-run-types';
 import { iterateDatasetFiles, readDatasetFileChunks } from './api';
+import {prepareLibraryFile} from './file-reading';
 import './script-runner.css';
 
 const statuses = { running: '运行中', completed: '已完成', failed: '失败', stopped: '已停止' };
@@ -107,6 +108,12 @@ export default function ScriptRunner({ runner, conversationId, file, files = [],
         for await (const data of iterateDatasetFiles(datasetId)) {
           controller.signal.throwIfAborted();
           setPreparing('正在准备 ' + data.path);
+          const reader=window.bioInfoBuddyDesktop?.reader;
+          if(reader){
+            await prepareLibraryFile(datasetId,data,controller.signal);
+            await reader.copyInput(inputSession,conversationId,datasetId,data);
+            continue;
+          }
           let offset = 0;
           if (!data.size) {
             await runner.appendInput(inputSession, conversationId, {path:data.path, size:0, offset:0, bytes:new Uint8Array()});
