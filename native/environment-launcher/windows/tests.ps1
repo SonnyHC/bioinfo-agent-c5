@@ -29,11 +29,19 @@ try {
     )
     foreach ($url in $badUrls) { Assert-Rejected { Get-LaunchId $url } "Unsafe URL accepted: $url" }
 
-    $windows = @(Get-Content -LiteralPath $CatalogPath -Raw -Encoding UTF8 | ConvertFrom-Json | Where-Object { $_.platform -ceq 'windows' })
+    $allEntries = ConvertFrom-Json -InputObject (Get-Content -LiteralPath $CatalogPath -Raw -Encoding UTF8)
+    $windows = @($allEntries | Where-Object { $_.platform -ceq 'windows' })
     $localCatalog = Join-Path $temporary 'catalog.json'
     $windows | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $localCatalog -Encoding UTF8
     $catalog = @(Get-EnvironmentCatalog $localCatalog)
     Assert-True ($catalog.Count -eq 4) 'Expected four Windows catalog entries.'
+    foreach ($file in @('core.ps1', 'run.ps1')) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $temporary
+    }
+    foreach ($entry in $windows) {
+        $preview = & (Join-Path $temporary 'run.ps1') -Id $entry.id -DryRun | ConvertFrom-Json
+        Assert-True ($preview.Id -ceq $entry.id) 'The Windows launcher should open every packaged environment.'
+    }
     $prefix = Join-Path $temporary 'user with spaces\environments\sc_r_win'
     $baseEntry = $catalog | Where-Object { $_.id -ceq 'single-cell-windows' }
     $caseEntry = $catalog | Where-Object { $_.id -ceq 'case-single-cell-windows' }
@@ -84,7 +92,7 @@ try {
     $activation = @(Get-ActivationCommands -CondaBase $temporary -Prefix $prefix)
     Assert-True ($activation[0].StartsWith(". '")) 'Fresh installations need the Conda PowerShell hook.'
     Assert-True ($activation[1] -ceq ('conda activate ' + (ConvertTo-PowerShellLiteral $prefix))) 'Activation should use the managed prefix.'
-    $badCatalog = @($windows | ConvertTo-Json -Depth 6 | ConvertFrom-Json)
+    $badCatalog = ConvertFrom-Json -InputObject (ConvertTo-Json -InputObject $windows -Depth 6)
     $badCatalog[0].condaPackages[0] = 'python;calc'
     $badCatalog | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $localCatalog -Encoding UTF8
     Assert-Rejected { Get-EnvironmentCatalog $localCatalog } 'Injected package specification should be rejected.'

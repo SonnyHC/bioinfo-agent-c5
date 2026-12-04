@@ -21,7 +21,8 @@ function Get-LaunchId {
 
 function Get-EnvironmentCatalog {
     param([string]$Path)
-    $entries = @(Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json)
+    # Windows PowerShell 5.1 emits a top-level JSON array as one pipeline object.
+    $entries = ConvertFrom-Json -InputObject (Get-Content -LiteralPath $Path -Raw -Encoding UTF8)
     $seen = @{}
     foreach ($entry in $entries) {
         if ($entry.platform -cne 'windows' -or $script:WindowsEnvironmentIds -cnotcontains $entry.id -or $seen.ContainsKey($entry.id)) {
